@@ -136,7 +136,8 @@
   }
 
   .track-inner {
-    /* JS-driven scroll — tiles are absolutely positioned within the track */
+    /* One composited moving layer per row. */
+    will-change: transform;
     position: relative;
     height: 100%;
     width: 100%;
@@ -147,7 +148,6 @@
     position: absolute;
     top: 0;
     left: 0;
-    will-change: transform;
     height: 100%;
     border-radius: 12px;
     overflow: hidden;
@@ -469,7 +469,6 @@
   // ─────────────────────────────────────────────────────────────────────────
 
   let approvedPhotos = [];
-  let seenIds = new Set();
   let initialized = false;
 
   async function fetchPhotos() {
@@ -482,6 +481,17 @@
     } catch (e) {}
     return null;
   }
+
+  // Photos always use Drive's smaller display rendition. Never load the
+  // archived original as an image fallback, even if its thumbnail is missing.
+  function photoDisplayUrl(photo) {
+    if (photo.thumbnailUrl && photo.thumbnailUrl !== photo.driveUrl) return photo.thumbnailUrl;
+    const match = (photo.driveUrl || '').match(/[?&]id=([a-zA-Z0-9_-]+)/)
+      || (photo.driveUrl || '').match(/\/d\/([a-zA-Z0-9_-]+)/);
+    const fileId = photo.driveFileId || (match && match[1]);
+    return fileId ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w800` : '';
+  }
+
 
   function buildTile(photo) {
     const tile = document.createElement('div');
@@ -512,9 +522,10 @@
       tile.appendChild(badge);
     } else {
       const img = document.createElement('img');
-      img.src = photo.thumbnailUrl || photo.driveUrl;
+      const displayUrl = photoDisplayUrl(photo);
+      if (displayUrl) img.src = displayUrl;
       img.alt = photo.name || '';
-      img.loading = 'lazy';
+      img.loading = 'eager';
       img.decoding = 'async';
       tile.appendChild(img);
     }
@@ -540,188 +551,285 @@
     return tile;
   }
 
-  // ── JS Scroll Engine ──────────────────────────────────────────────────────
-  // Transform-only motion avoids laying out the tiles on every frame.
-  // Short rows repeat tiles to keep the loop filled.
-
+  // Move one layer per row. Individual tiles move only when recycled.
   const TRACK_COUNT = 3;
-  const GAP = 24; // px — horizontal spacing between tiles
-  // Slightly different speeds per row for visual variety
-  const SPEEDS = [55, 45, 62]; // px/sec — relaxed pace for a wall display
-
-  // Track state: array of { tiles: [{el, x, w, video, visible}], totalW, running, speed }
+  const GAP = 24;
+  const SPEEDS = [55, 45, 62];
   const trackStates = [];
+  const orientationCache = new Map();
   let rafId = null;
   let lastTime = null;
+  let populationVersion = 0;
+  let pollInFlight = false;
+  let photoSignature = '';
+  let resizeFrame = null;
 
-  function distributeTiles(photos) {
-    const tracks = [[], [], []];
-    photos.forEach((p, i) => { tracks[i % 3].push(p); });
-    return tracks;
+  function signature(photos) {
+    return JSON.stringify(photos.map(p => [p.id, p.driveUrl, p.thumbnailUrl,
+      p.mediaType, p.mimeType, p.name, p.caption, p.isPortrait, p.driveFileId]));
+  }
+
+  function detectPortrait(photo) {
+    if (typeof photo.isPortrait === 'boolean') return Promise.resolve(photo.isPortrait);
+    const url = photo.mediaType === 'video' ? photo.driveUrl : photoDisplayUrl(photo);
+    if (!url) return Promise.resolve(false);
+    const key = `${photo.mediaType}:${url}`;
+    if (orientationCache.has(key)) return orientationCache.get(key);
+    const result = new Promise(resolve => {
+      const video = photo.mediaType === 'video';
+      const media = video ? document.createElement('video') : new Image();
+      let settled = false;
+      const finish = portrait => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        media.onload = media.onloadedmetadata = media.onerror = null;
+        if (video) { media.removeAttribute('src'); media.load(); }
+        resolve(portrait);
+      };
+      const timer = setTimeout(() => finish(false), 3000);
+      media.onerror = () => finish(false);
+      if (video) {
+        media.preload = 'metadata';
+        media.onloadedmetadata = () => finish(media.videoHeight > media.videoWidth);
+        media.src = videoSrc(photo.driveUrl);
+      } else {
+        media.onload = () => finish(media.naturalHeight > media.naturalWidth);
+        media.src = url;
+      }
+    });
+    orientationCache.set(key, result);
+    return result;
+  }
+
+  function stopAnimation() {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+    lastTime = null;
+  }
+
+  function startAnimation() {
+    if (rafId === null && !document.hidden && trackStates.some(s => s && !s.paused)) {
+      lastTime = null;
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  function releaseTrack(state) {
+    state.observer?.disconnect();
+    state.videos.forEach(video => {
+      video.pause();
+      video.removeAttribute('src');
+      video.querySelectorAll('source').forEach(source => source.removeAttribute('src'));
+      video.load();
+    });
+  }
+
+  function updateVideoPlayback(state) {
+    state.videos.forEach(video => {
+      if (!document.hidden && state.visibleVideos.has(video)) {
+        video.play().catch(() => {});
+      } else video.pause();
+    });
+  }
+
+  function layoutTrack(state, width, height) {
+    // Retain the position of the leading tile when the display size changes.
+    const anchor = state.tiles[state.cursor];
+    const progress = anchor ? (state.offset - anchor.x) / (anchor.w + GAP) : 0;
+    if (anchor) {
+      const index = state.photos.findIndex(photo => photo.id === anchor.photoId);
+      if (index > 0) state.photos = state.photos.slice(index).concat(state.photos.slice(0, index));
+      state.tiles = state.tiles.slice(state.cursor).concat(state.tiles.slice(0, state.cursor));
+    }
+    const photos = state.photos;
+    const widths = photos.map(photo => Math.max(1, Math.round(height * (photo.isPortrait ? 3 / 4 : 4 / 3))));
+    const baseWidth = widths.reduce((sum, width) => sum + width + GAP, 0);
+    const maxWidth = Math.max(...widths);
+    // A full viewport plus one tile provides enough runway to recycle offscreen.
+    const copies = Math.max(1, Math.ceil((width + maxWidth + GAP) / baseWidth));
+    const required = copies * photos.length;
+    while (state.tiles.length > required) {
+      const tile = state.tiles.pop();
+      if (tile.video) {
+        state.observer?.unobserve(tile.video);
+        state.visibleVideos.delete(tile.video);
+        tile.video.pause();
+        state.videos.splice(state.videos.indexOf(tile.video), 1);
+      }
+      tile.el.remove();
+    }
+    const fragment = document.createDocumentFragment();
+    while (state.tiles.length < required) {
+      const photo = photos[state.tiles.length % photos.length];
+      const el = buildTile(photo);
+      const video = el.querySelector('video');
+      const tile = { el, video, photoId: photo.id, x: 0, w: 0 };
+      state.tiles.push(tile);
+      if (video) { state.videos.push(video); state.observer?.observe(video); }
+      fragment.appendChild(el);
+    }
+    state.inner.appendChild(fragment);
+    let x = 0;
+    state.tiles.forEach((tile, i) => {
+      tile.x = x;
+      tile.w = widths[i % photos.length];
+      tile.el.style.width = `${tile.w}px`;
+      tile.el.style.left = `${x}px`;
+      x += tile.w + GAP;
+    });
+    state.totalW = x;
+    state.width = width;
+    state.height = height;
+    state.cursor = 0;
+    state.offset = anchor ? progress * (state.tiles[0].w + GAP)
+      : state.seedProgress !== undefined ? state.seedProgress * (state.tiles[0].w + GAP)
+      : state.ti * state.tiles[0].w * 0.6;
+    state.offset = Math.max(-GAP, state.offset);
+    recycleTiles(state);
+    state.inner.style.transform = `translate3d(${-state.offset}px, 0, 0)`;
+  }
+
+  function recycleTiles(state) {
+    // Normalise rarely, keeping GPU coordinates small during long receptions.
+    if (state.offset >= state.totalW) {
+      const cycles = Math.floor(state.offset / state.totalW) * state.totalW;
+      state.offset -= cycles;
+      state.tiles.forEach(tile => {
+        tile.x -= cycles;
+        tile.el.style.left = `${tile.x}px`;
+      });
+    }
+    let tile = state.tiles[state.cursor];
+    while (tile && tile.x + tile.w < state.offset) {
+      tile.x += state.totalW;
+      tile.el.style.left = `${tile.x}px`;
+      state.cursor = (state.cursor + 1) % state.tiles.length;
+      tile = state.tiles[state.cursor];
+    }
   }
 
   async function populateTracks(photos) {
-    if (rafId) { cancelAnimationFrame(rafId); rafId = null; lastTime = null; }
+    const version = ++populationVersion;
+    // Keep the existing wall scrolling while media metadata loads.
+    const prepared = await Promise.all(photos.map(async photo => ({ ...photo,
+      isPortrait: await detectPortrait(photo) })));
+    if (version !== populationVersion) return;
 
-    const innerEls = [
-      document.getElementById('inner0'),
-      document.getElementById('inner1'),
-      document.getElementById('inner2'),
-    ];
-
-    innerEls.forEach(el => { el.innerHTML = ''; });
-    trackStates.length = 0;
-
-    if (photos.length === 0) {
-      document.getElementById('photoCount').textContent = '';
-      return;
-    }
-
-    // Pre-detect portrait/landscape for each photo by loading its thumbnail.
-    // Runs in parallel with a 3s timeout so a slow image never stalls the wall.
-    await Promise.all(photos.map(p => new Promise(resolve => {
-      if (p.mediaType === 'video') { p.isPortrait = false; resolve(); return; }
-      const timeout = setTimeout(() => { p.isPortrait = false; resolve(); }, 3000);
-      const img = new Image();
-      img.onload = () => {
-        clearTimeout(timeout);
-        p.isPortrait = img.naturalHeight > img.naturalWidth;
-        resolve();
-      };
-      img.onerror = () => { clearTimeout(timeout); p.isPortrait = false; resolve(); };
-      img.src = p.thumbnailUrl || p.driveUrl;
-    })));
-
-    const trackData = distributeTiles(photos);
-
-    innerEls.forEach((inner, ti) => {
-      const trackPhotos = trackData[ti].length > 0 ? trackData[ti] : photos;
-      const trackW = inner.parentElement.clientWidth;
-      const trackH = inner.parentElement.clientHeight || 200;
-
-      // Build tiles with per-photo width based on detected orientation
-      const tiles = trackPhotos.map(p => {
-        const tile = buildTile(p);
-        tile.style.position = 'absolute';
-        tile.style.top = '0';
-        const aspect = p.isPortrait ? (3 / 4) : (4 / 3);
-        const tileW  = Math.round(trackH * aspect);
-        tile.style.width = tileW + 'px';
-        inner.appendChild(tile);
-        return { el: tile, w: tileW, x: 0, video: tile.querySelector('video'), visible: false };
-      });
-
-      // Duplicate tiles until content fills at least 2× trackW
-      // so the scroll loop always has enough to wrap seamlessly.
-      let allTiles = tiles.slice();
-      const basePhotos = trackPhotos.slice();
-      let safetyLimit = 0;
-      while (
-        allTiles.reduce((s, t) => s + t.w + GAP, 0) < trackW * 2 &&
-        safetyLimit++ < 20
-      ) {
-        basePhotos.forEach(p => {
-          const tile = buildTile(p);
-          tile.style.position = 'absolute';
-          tile.style.top = '0';
-          const aspect = p.isPortrait ? (3 / 4) : (4 / 3);
-          const tileW  = Math.round(trackH * aspect);
-          tile.style.width = tileW + 'px';
-          inner.appendChild(tile);
-          allTiles.push({ el: tile, w: tileW, x: 0, video: tile.querySelector('video'), visible: false });
-        });
-      }
-
-      // Place tiles in a simple left-to-right sequence starting at 0.
-      // Apply a per-row offset so rows don't align vertically — but clamp
-      // the offset so it never causes tiles to overlap (must be < one tile width).
-      const avgTileW = allTiles.reduce((s, t) => s + t.w, 0) / allTiles.length;
-      const rowOffset = ti * (avgTileW * 0.6); // safe: less than one tile width
-
-      let cx = -rowOffset;
-      allTiles.forEach(t => {
-        t.el.style.transform = `translate3d(${cx}px, 0, 0)`;
-        t.x = cx;
-        cx += t.w + GAP;
-      });
-
-      const totalW = allTiles.reduce((sum, t) => sum + t.w + GAP, 0);
-      trackStates.push({ inner, tiles: allTiles, totalW, speed: SPEEDS[ti], ti, trackW, running: true });
+    const rows = Array.from({ length: TRACK_COUNT }, () => []);
+    prepared.forEach((photo, i) => rows[i % TRACK_COUNT].push(photo));
+    const dimensions = rows.map((_, ti) => {
+      const track = document.getElementById(`inner${ti}`).parentElement;
+      return { width: track.clientWidth, height: track.clientHeight || 200 };
     });
-
-    lastTime = null;
-    rafId = requestAnimationFrame(tick);
-
-    const count = photos.length;
-    document.getElementById('photoCount').textContent =
-      `${count} moment${count !== 1 ? 's' : ''} shared`;
+    stopAnimation();
+    for (let ti = 0; ti < TRACK_COUNT; ti++) {
+      const inner = document.getElementById(`inner${ti}`);
+      const old = trackStates[ti];
+      let rowPhotos = rows[ti].length ? rows[ti] : prepared;
+      const rowSignature = signature(rowPhotos);
+      if (old && old.signature === rowSignature) continue;
+      const anchor = old?.tiles[old.cursor];
+      const anchorIndex = anchor ? rowPhotos.findIndex(photo => photo.id === anchor.photoId) : -1;
+      const seedProgress = anchorIndex >= 0 ? (old.offset - anchor.x) / (anchor.w + GAP) : undefined;
+      if (anchorIndex > 0) rowPhotos = rowPhotos.slice(anchorIndex).concat(rowPhotos.slice(0, anchorIndex));
+      if (old) releaseTrack(old);
+      inner.replaceChildren();
+      inner.style.transform = '';
+      if (!rowPhotos.length) { trackStates[ti] = null; continue; }
+      const state = { inner, ti, photos: rowPhotos, signature: rowSignature,
+        tiles: [], videos: [], visibleVideos: new Set(), cursor: 0, offset: 0,
+        speed: SPEEDS[ti], paused: old?.paused || false, seedProgress };
+      state.observer = new IntersectionObserver(entries => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) state.visibleVideos.add(entry.target);
+          else state.visibleVideos.delete(entry.target);
+        });
+        updateVideoPlayback(state);
+      }, { root: inner.parentElement, rootMargin: '0px 80px', threshold: 0 });
+      trackStates[ti] = state;
+      layoutTrack(state, dimensions[ti].width, dimensions[ti].height);
+    }
+    // Empty walls retain their blank background and no animation loop.
+    if (!prepared.length) trackStates.length = 0;
+    document.getElementById('photoCount').textContent = prepared.length
+      ? `${prepared.length} moment${prepared.length !== 1 ? 's' : ''} shared` : '';
+    startAnimation();
   }
 
   function tick(now) {
-    const dt = lastTime !== null ? Math.min((now - lastTime) / 1000, 0.05) : 0;
+    rafId = null;
+    const dt = lastTime === null ? 0 : Math.min((now - lastTime) / 1000, 0.1);
     lastTime = now;
-
     trackStates.forEach(state => {
-      if (!state.running || !state.tiles) return;
-      const { tiles, speed, totalW, trackW } = state;
-      tiles.forEach(t => {
-        t.x -= speed * dt;
-        // One cycle puts a tile behind its predecessor without searching the row.
-        if (t.x + t.w < 0) t.x += totalW;
-        t.el.style.transform = `translate3d(${t.x}px, 0, 0)`;
+      if (!state || state.paused) return;
+      state.offset += state.speed * dt;
+      recycleTiles(state);
+      state.inner.style.transform = `translate3d(${-state.offset}px, 0, 0)`;
+    });
+    if (!document.hidden && trackStates.some(state => state && !state.paused)) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
 
-        const visible = t.x < trackW && t.x + t.w > 0;
-        if (t.video && visible !== t.visible) {
-          t.visible = visible;
-          if (visible) t.video.play().catch(() => {});
-          else t.video.pause();
+  const resizeObserver = new ResizeObserver(() => {
+    if (resizeFrame !== null) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null;
+      const sizes = trackStates.map(state => state && ({
+        width: state.inner.parentElement.clientWidth,
+        height: state.inner.parentElement.clientHeight || 200,
+      }));
+      trackStates.forEach((state, i) => {
+        if (state && (sizes[i].width !== state.width || sizes[i].height !== state.height)) {
+          layoutTrack(state, sizes[i].width, sizes[i].height);
         }
       });
     });
-
-    rafId = requestAnimationFrame(tick);
+  });
+  for (let ti = 0; ti < TRACK_COUNT; ti++) {
+    const track = document.getElementById(`inner${ti}`).parentElement;
+    resizeObserver.observe(track);
+    track.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'mouse') return;
+      const state = trackStates[ti];
+      if (state) state.paused = true;
+    });
+    track.addEventListener('pointerleave', () => {
+      const state = trackStates[ti];
+      if (state) { state.paused = false; startAnimation(); }
+    });
   }
 
   document.addEventListener('visibilitychange', () => {
-    lastTime = null;
-    if (document.hidden) {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      rafId = null;
-      trackStates.forEach(state => state.tiles.forEach(t => {
-        if (t.video) { t.video.pause(); t.visible = false; }
-      }));
-    } else if (rafId === null && trackStates.length) {
-      rafId = requestAnimationFrame(tick);
-    }
+    stopAnimation();
+    trackStates.forEach(state => { if (state) updateVideoPlayback(state); });
+    if (!document.hidden) startAnimation();
   });
 
   async function init() {
-    const photos = await fetchPhotos();
-    if (photos !== null) {
-      approvedPhotos = photos;
-      photos.forEach(p => seenIds.add(p.id));
-      populateTracks(approvedPhotos);  // async, no need to await in poll
-    } else {
-      populateTracks([]);
-    }
+    if (initialized) return;
     initialized = true;
+    await pollForUpdates();
   }
 
   async function pollForUpdates() {
-    const photos = await fetchPhotos();
-    if (!photos) return;
-
-    const newPhotos = photos.filter(p => !seenIds.has(p.id));
-    if (newPhotos.length > 0) {
-      newPhotos.forEach(p => seenIds.add(p.id));
+    if (pollInFlight || document.hidden) return;
+    pollInFlight = true;
+    try {
+      const photos = await fetchPhotos();
+      if (photos === null) return;
+      const nextSignature = signature(photos);
+      if (nextSignature === photoSignature) return;
+      await populateTracks(photos);
       approvedPhotos = photos;
-      // Animate new tiles in
-      populateTracks(approvedPhotos);  // async, no need to await in poll
-    }
+      photoSignature = nextSignature;
+    } finally { pollInFlight = false; }
   }
 
   if (checkLogin()) init();
   setInterval(() => { if (checkLogin()) pollForUpdates(); }, POLL_INTERVAL);
+
 
   // Normalise Drive URLs for video — the uc?export=view format doesn't stream
   // reliably in <video> tags. Convert to lh3.googleusercontent.com/d/FILE_ID.
