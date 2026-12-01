@@ -973,8 +973,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   }
 
   // ── Gallery upload ────────────────────────────────────────
-  document.getElementById('galleryBtn').addEventListener('click', () => {
-    // Read EXIF orientation tag from image file bytes.
+  // Read EXIF orientation tag from image file bytes.
   // Returns 1-8 per EXIF spec, or 1 (normal) if not found.
   function getExifOrientation(file) {
     return new Promise(resolve => {
@@ -1018,7 +1017,8 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     return rotated ? !pixelPortrait : pixelPortrait;
   }
 
-  document.getElementById('galleryInput').click();
+  document.getElementById('galleryBtn').addEventListener('click', () => {
+    document.getElementById('galleryInput').click();
   });
 
   document.getElementById('galleryInput').addEventListener('change', e => {
@@ -1273,7 +1273,8 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     const resetVid = document.getElementById('previewVideo');
     if (resetVid) resetVid.remove();
     document.getElementById('videoDisclaimer').classList.remove('visible');
-    if (disc) disc.style.display = 'none';
+    const disclaimer = document.getElementById('videoDisclaimer');
+    if (disclaimer) disclaimer.style.display = 'none';
     document.getElementById('previewImg').style.display = 'block';
     document.getElementById('videoBadge').style.display = 'none';
     showScreen('cameraScreen');
