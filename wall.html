@@ -389,7 +389,7 @@
     --qr-card-size: calc(var(--qr-image-size) + var(--qr-padding) * 2);
     --qr-edge: clamp(12px, 1.2vh, 24px);
   }
-  .scroll-area { margin-inline: calc(var(--qr-card-size) + var(--qr-edge) * 2); }
+  #track2 { margin-inline: calc(var(--qr-card-size) + var(--qr-edge) * 2); }
   .wall-qr {
     position: fixed;
     bottom: var(--qr-edge);
@@ -421,7 +421,7 @@
   @media (max-aspect-ratio: 2/1) {
     :root { --qr-image-size: clamp(72px, 12vh, 132px); --qr-padding: 12px; }
     .wall { padding-bottom: calc(var(--qr-card-size) + 64px + var(--qr-edge) * 2); }
-    .scroll-area { margin-inline: 0; }
+    #track2 { margin-inline: 0; }
     .wall-qr__title { font-size: 12px; }
     .wall-qr__subtitle { font-size: 10px; }
   }
