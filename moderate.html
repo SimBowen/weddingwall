@@ -294,6 +294,11 @@
   }
   .btn-edit:hover { background: var(--dusty); color: white; }
 
+  .btn-original { background: var(--blush); color: var(--dusty); text-align: center; text-decoration: none; }
+  .video-indicator { position: absolute; top: 0.5rem; right: 0.5rem; background: rgba(0,0,0,0.5); color: white; font-size: 0.62rem; padding: 0.2rem 0.55rem; border-radius: 100px; z-index: 4; }
+  button:disabled { opacity: 0.55; cursor: wait; }
+  .card-select-overlay:focus-visible { outline: 3px solid var(--rose); outline-offset: 2px; }
+
   /* Status indicator on card */
   .card-status {
     display: inline-block;
@@ -628,7 +633,7 @@
     <div class="tab" data-tab="all">All</div>
     <button class="select-all-btn" id="selectAllBtn" title="Select all visible">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-      Select all
+      <span id="selectAllLabel">Select all</span>
     </button>
   </div>
 
@@ -658,450 +663,377 @@
 <div class="toast" id="toast"></div>
 
 <script>
-  // ── CONFIG ──────────────────────────────────────────────────────────────
-  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwMTZYvLpvSGnOR-FV1KJn72fQm3eyU5QqFVrSk2ri7jPiPqYcQjqPKKm-omKPWXOKC/exec'; // Replace after deploying GAS
-
-  // SHA-256 hash of the passcode — the plaintext password is never stored here.
-  // To change the passcode:
-  //   1. Run this in your browser console: 
-  //      crypto.subtle.digest('SHA-256', new TextEncoder().encode('your_new_passcode'))
-  //        .then(b => console.log([...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')))
-  //   2. Replace the hash string below with the output.
+  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwMTZYvLpvSGnOR-FV1KJn72fQm3eyU5QqFVrSk2ri7jPiPqYcQjqPKKm-omKPWXOKC/exec';
   const PASSCODE_HASH = 'f363ff74323b3147ac864ab0661a4a727dc39b8e91d0e27d623859366855b888';
-  // ────────────────────────────────────────────────────────────────────────
+  let allPhotos = [];
+  let currentTab = 'pending';
+  const selectedIds = new Set();
+  const captionDrafts = new Map();
+  let actionBusy = false;
+  let loadInFlight = false;
+  let dataVersion = 0;
+  let toastTimer;
+  const refreshBtn = document.getElementById('refreshBtn');
 
   async function sha256(str) {
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
     return [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, '0')).join('');
   }
-
-  let allPhotos = [];
-  let currentTab = 'pending';
-  const selectedIds = new Set();
-
-  // Login
   function checkLogin() { return sessionStorage.getItem('mod_auth') === 'true'; }
-
-  document.getElementById('loginBtn').addEventListener('click', doLogin);
-  document.getElementById('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
-
   async function doLogin() {
-    const val = document.getElementById('passInput').value;
-    const hash = await sha256(val);
-    if (hash === PASSCODE_HASH) {
+    const button = document.getElementById('loginBtn');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const hash = await sha256(document.getElementById('passInput').value);
+      if (hash !== PASSCODE_HASH) {
+        document.getElementById('loginError').textContent = 'Incorrect passcode';
+        document.getElementById('passInput').value = '';
+        return;
+      }
       sessionStorage.setItem('mod_auth', 'true');
-      document.getElementById('loginGate').style.display = 'none';
-      document.getElementById('mainApp').classList.add('active');
-      loadPhotos();
-    } else {
-      document.getElementById('loginError').textContent = 'Incorrect passcode';
-      document.getElementById('passInput').value = '';
-    }
+      showApp();
+      await loadPhotos();
+    } catch { document.getElementById('loginError').textContent = 'Unable to sign in. Please try again.'; }
+    finally { button.disabled = false; }
   }
-
-  if (checkLogin()) {
+  function showApp() {
     document.getElementById('loginGate').style.display = 'none';
     document.getElementById('mainApp').classList.add('active');
-    loadPhotos();
   }
 
-  // Tabs
-  document.querySelectorAll('.tab').forEach(tab => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-      tab.classList.add('active');
-      currentTab = tab.dataset.tab;
-      renderPhotos();
-    });
-  });
-
-  // Refresh
-  const refreshBtn = document.getElementById('refreshBtn');
-  refreshBtn.addEventListener('click', loadPhotos);
-
-  // Auto-refresh every 30s
-  setInterval(() => { if (checkLogin()) loadPhotos(true); }, 30000);
-
-  async function loadPhotos(silent = false) {
-    if (!silent) {
-      refreshBtn.classList.add('spinning');
-    }
+  async function requestJSON(url, options) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
     try {
-      const resp = await fetch(`${GAS_URL}?action=list`);
-      const json = await resp.json();
-      if (json.success) {
-        allPhotos = json.photos || [];
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      if (response.ok === false) throw new Error('Request failed');
+      const result = await response.json();
+      if (!result.success) throw new Error(result.error || 'Request failed');
+      return result;
+    } finally { clearTimeout(timeout); }
+  }
+  function postAction(payload) {
+    return requestJSON(GAS_URL, { method: 'POST', body: JSON.stringify(payload) });
+  }
+  async function loadPhotos(silent = false) {
+    if (loadInFlight || actionBusy || (silent && (document.hidden || captionDrafts.size))) return;
+    loadInFlight = true;
+    const version = dataVersion;
+    if (!silent) refreshBtn.classList.add('spinning');
+    try {
+      const result = await requestJSON(`${GAS_URL}?action=list`);
+      if (version !== dataVersion || actionBusy) return;
+      if (!Array.isArray(result.photos)) throw new Error('Invalid photo list');
+      const photos = result.photos.map(photo => ({ ...photo, id: String(photo.id),
+        status: ['approved', 'rejected', 'pending'].includes(photo.status) ? photo.status : 'pending' }));
+      if (JSON.stringify(photos) !== JSON.stringify(allPhotos)) {
+        allPhotos = photos;
+        const ids = new Set(photos.map(photo => photo.id));
+        for (const id of captionDrafts.keys()) if (!ids.has(id)) captionDrafts.delete(id);
         renderPhotos();
         updateStats();
-      }
-    } catch (e) {
-      if (!silent) showToast('Failed to load photos', 'error');
-    } finally {
-      refreshBtn.classList.remove('spinning');
-    }
+      } else if (!document.getElementById('photoGrid').dataset.loaded) renderPhotos();
+    } catch { if (!silent) showToast('Failed to load photos. Please try Refresh.', 'error'); }
+    finally { loadInFlight = false; refreshBtn.classList.remove('spinning'); }
   }
-
   function updateStats() {
-    const pending = allPhotos.filter(p => p.status === 'pending').length;
-    const approved = allPhotos.filter(p => p.status === 'approved').length;
-    document.getElementById('statPending').textContent = `${pending} pending`;
-    document.getElementById('statApproved').textContent = `${approved} approved`;
+    document.getElementById('statPending').textContent = `${allPhotos.filter(p => p.status === 'pending').length} pending`;
+    document.getElementById('statApproved').textContent = `${allPhotos.filter(p => p.status === 'approved').length} approved`;
   }
-
+  function visiblePhotos() { return allPhotos.filter(photo => currentTab === 'all' || photo.status === currentTab); }
+  function getVisibleIds() { return visiblePhotos().map(photo => photo.id); }
+  function setBusy(value) {
+    actionBusy = value;
+    dataVersion++;
+    document.querySelectorAll('.card-actions button, .delete-confirm button, .tab, #refreshBtn, #selectAllBtn, #bulkApproveBtn, #bulkRejectBtn, #bulkCancelBtn')
+      .forEach(button => { button.disabled = value; });
+    updateBulkBar();
+  }
   function renderPhotos() {
     const grid = document.getElementById('photoGrid');
-    let filtered = allPhotos;
-    if (currentTab !== 'all') filtered = allPhotos.filter(p => p.status === currentTab);
-
-    if (filtered.length === 0) {
+    grid.querySelectorAll('video').forEach(disposeVideo);
+    const filtered = visiblePhotos();
+    const visibleIds = new Set(filtered.map(photo => photo.id));
+    for (const id of selectedIds) if (!visibleIds.has(id)) selectedIds.delete(id);
+    grid.replaceChildren();
+    grid.dataset.loaded = 'true';
+    if (!filtered.length) {
       grid.innerHTML = `<div class="empty-state"><div class="empty-icon">✦</div><p>No ${currentTab === 'all' ? '' : currentTab + ' '}photos yet</p></div>`;
-      selectedIds.clear();
-      updateBulkBar();
-      return;
+    } else {
+      const fragment = document.createDocumentFragment();
+      filtered.forEach(photo => fragment.appendChild(createCard(photo)));
+      grid.appendChild(fragment);
     }
-
-    grid.innerHTML = '';
-    filtered.forEach(photo => grid.appendChild(createCard(photo)));
     updateBulkBar();
   }
 
+  function safeMediaUrl(value) {
+    try { const url = new URL(String(value || '')); return ['http:', 'https:'].includes(url.protocol) ? url.href : ''; }
+    catch { return ''; }
+  }
+  function photoDisplayUrl(photo) {
+    if (photo.thumbnailUrl && photo.thumbnailUrl !== photo.driveUrl) return safeMediaUrl(photo.thumbnailUrl);
+    const match = String(photo.driveUrl || '').match(/[?&]id=([a-zA-Z0-9_-]+)/)
+      || String(photo.driveUrl || '').match(/\/d\/([a-zA-Z0-9_-]+)/);
+    const id = photo.driveFileId || (match && match[1]);
+    return id ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w800` : '';
+  }
   function createCard(photo) {
     const card = document.createElement('div');
-    card.className = `photo-card ${photo.status !== 'pending' ? photo.status : ''}${selectedIds.has(photo.id) ? ' selected' : ''}`;
+    const status = ['pending', 'approved', 'rejected'].includes(photo.status) ? photo.status : 'pending';
+    card.className = `photo-card ${status !== 'pending' ? status : ''}${selectedIds.has(photo.id) ? ' selected' : ''}`;
     card.dataset.id = photo.id;
-
-    const time = photo.timestamp ? new Date(photo.timestamp).toLocaleString('en-SG', { dateStyle: 'short', timeStyle: 'short' }) : '';
-    const captionText = photo.caption || '';
-
+    const date = new Date(photo.timestamp);
+    const time = photo.timestamp && !Number.isNaN(date.getTime())
+      ? date.toLocaleString('en-SG', { dateStyle: 'short', timeStyle: 'short' }) : '';
+    const caption = photo.caption || '';
     const isVideo = photo.mediaType === 'video';
     card.innerHTML = `
       <div class="card-img-wrap">
-        ${isVideo
-          ? `<video class="card-img" muted loop playsinline style="object-fit:cover;background:#111;"><source src="${videoSrc(photo.driveUrl)}" type="${photo.mimeType || 'video/mp4'}"></video>
-             <div style="position:absolute;top:0.5rem;right:0.5rem;background:rgba(0,0,0,0.5);color:white;font-size:0.62rem;padding:0.2rem 0.55rem;border-radius:100px;letter-spacing:0.08em;z-index:4;">▶ VIDEO</div>`
-          : `<img class="card-img" src="${photo.thumbnailUrl || photo.driveUrl}" alt="" loading="lazy">`
-        }
-        <div class="card-select-overlay" title="Select">
+        ${isVideo ? '<video class="card-img" muted loop playsinline preload="metadata" style="object-fit:cover;background:#111;"></video><div class="video-indicator">▶ VIDEO</div>'
+          : '<img class="card-img" alt="" loading="lazy" decoding="async">'}
+        <div class="card-select-overlay" role="checkbox" tabindex="0" aria-label="Select submission" aria-checked="${selectedIds.has(photo.id)}">
           <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
         </div>
       </div>
       <div class="card-body">
-        <div class="card-meta">
-          <span class="card-name">${escHtml(photo.name)}</span>
-          <span class="card-time">${time}</span>
-        </div>
-        <span class="card-status status-${photo.status}">${photo.status}</span>
-        <div class="card-caption ${captionText ? '' : 'empty'}">${captionText ? escHtml(captionText) : 'No caption'}</div>
-        <textarea class="caption-edit" placeholder="Edit caption…" maxlength="200">${escHtml(captionText)}</textarea>
+        <div class="card-meta"><span class="card-name">${escHtml(photo.name)}</span><span class="card-time">${escHtml(time)}</span></div>
+        <span class="card-status status-${status}">${status}</span>
+        <div class="card-caption ${caption ? '' : 'empty'}">${caption ? escHtml(caption) : 'No caption'}</div>
+        <textarea class="caption-edit" placeholder="Edit caption…" maxlength="200" title="Press Escape to cancel"></textarea>
         <div class="card-actions">
-          <button class="action-btn btn-approve ${photo.status === 'approved' ? 'active' : ''}" data-action="approve">✓ Approve</button>
-          <button class="action-btn btn-reject ${photo.status === 'rejected' ? 'active' : ''}" data-action="reject">✕ Reject</button>
+          <button class="action-btn btn-approve ${status === 'approved' ? 'active' : ''}" data-action="approve">✓ Approve</button>
+          <button class="action-btn btn-reject ${status === 'rejected' ? 'active' : ''}" data-action="reject">✕ Reject</button>
           <button class="action-btn btn-edit" data-action="edit">✎ Edit</button>
-          <button class="action-btn btn-delete" data-action="delete">🗑</button>
+          <a class="action-btn btn-original" target="_blank" rel="noopener noreferrer">Original ↗</a>
+          <button class="action-btn btn-delete" data-action="delete" aria-label="Delete submission">🗑</button>
         </div>
-        <div class="delete-confirm" id="del-${photo.id}">
-          <p>Delete this photo permanently?</p>
-          <div class="delete-confirm-btns">
-            <button class="btn-confirm-yes" data-action="delete-confirm">Delete</button>
-            <button class="btn-confirm-no" data-action="delete-cancel">Cancel</button>
-          </div>
+        <div class="delete-confirm">
+          <p>Delete this submission and its stored media?</p>
+          <div class="delete-confirm-btns"><button class="btn-confirm-yes" data-action="delete-confirm">Delete</button><button class="btn-confirm-no" data-action="delete-cancel">Cancel</button></div>
         </div>
-      </div>
-    `;
-
-    // Checkbox overlay toggles selection
-    card.querySelector('.card-select-overlay').addEventListener('click', e => {
-      e.stopPropagation();
-      toggleSelect(photo.id, card);
+      </div>`;
+    const media = card.querySelector('.card-img');
+    const displayUrl = isVideo ? videoSrc(photo.driveUrl) : photoDisplayUrl(photo);
+    if (displayUrl) media.src = displayUrl;
+    const original = card.querySelector('.btn-original');
+    const originalUrl = safeMediaUrl(photo.driveUrl);
+    if (originalUrl) original.href = originalUrl;
+    else original.hidden = true;
+    const selector = card.querySelector('.card-select-overlay');
+    selector.addEventListener('click', event => { event.stopPropagation(); toggleSelect(photo.id, card); });
+    selector.addEventListener('keydown', event => {
+      if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggleSelect(photo.id, card); }
     });
-
-    // Media click = lightbox
-    card.querySelector('.card-img').addEventListener('click', () => {
-      if (photo.mediaType === 'video') openLightboxVideo(photo.driveUrl, photo.mimeType);
-      else openLightbox(photo.driveUrl || photo.thumbnailUrl);
+    media.addEventListener('click', () => {
+      if (isVideo) openLightboxVideo(photo.driveUrl);
+      else if (displayUrl) openLightbox(displayUrl);
     });
-    // Play video on hover + detect portrait orientation
     if (isVideo) {
-      const vid = card.querySelector('video.card-img');
-      card.querySelector('.card-img-wrap').addEventListener('mouseenter', () => vid.play());
-      card.querySelector('.card-img-wrap').addEventListener('mouseleave', () => { vid.pause(); vid.currentTime = 0; });
-      // Detect portrait from metadata and apply taller aspect ratio
-      vid.addEventListener('loadedmetadata', () => {
-        if (vid.videoHeight > vid.videoWidth) {
-          vid.classList.add('portrait-video');
-        }
-      }, { once: true });
+      media.muted = true;
+      card.querySelector('.card-img-wrap').addEventListener('mouseenter', () => media.play().catch(() => {}));
+      card.querySelector('.card-img-wrap').addEventListener('mouseleave', () => { media.pause(); media.currentTime = 0; });
+      media.addEventListener('loadedmetadata', () => {
+        media.classList.toggle('portrait-video', media.videoHeight > media.videoWidth);
+      });
     }
-
-    // Action buttons (includes delete, delete-confirm, delete-cancel)
-    card.querySelectorAll('[data-action]').forEach(btn => {
-      btn.addEventListener('click', () => handleAction(btn.dataset.action, photo.id, card));
+    const editor = card.querySelector('.caption-edit');
+    editor.value = captionDrafts.has(photo.id) ? captionDrafts.get(photo.id) : caption;
+    if (captionDrafts.has(photo.id)) {
+      editor.classList.add('visible');
+      card.querySelector('.btn-edit').textContent = '✓ Save';
+    }
+    editor.addEventListener('input', () => captionDrafts.set(photo.id, editor.value));
+    editor.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !actionBusy) {
+        captionDrafts.delete(photo.id);
+        editor.value = photo.caption || '';
+        editor.classList.remove('visible');
+        card.querySelector('.btn-edit').textContent = '✎ Edit';
+      }
     });
-
+    card.querySelectorAll('[data-action]').forEach(button => {
+      button.addEventListener('click', () => handleAction(button.dataset.action, photo.id, card));
+    });
     return card;
   }
 
   function toggleSelect(id, card) {
-    if (selectedIds.has(id)) {
-      selectedIds.delete(id);
-      card.classList.remove('selected');
-    } else {
-      selectedIds.add(id);
-      card.classList.add('selected');
-    }
+    if (actionBusy) return;
+    if (selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
+    card.classList.toggle('selected', selectedIds.has(id));
+    card.querySelector('.card-select-overlay').setAttribute('aria-checked', String(selectedIds.has(id)));
     updateBulkBar();
-    updateSelectAllBtn();
   }
-
   function updateBulkBar() {
-    const bar = document.getElementById('bulkBar');
-    const count = selectedIds.size;
-    document.getElementById('bulkCount').textContent = count;
-    if (count > 0) {
-      bar.classList.add('visible');
-    } else {
-      bar.classList.remove('visible');
-    }
-  }
-
-  function updateSelectAllBtn() {
-    const btn = document.getElementById('selectAllBtn');
-    const visibleIds = getVisibleIds();
-    const allSelected = visibleIds.length > 0 && visibleIds.every(id => selectedIds.has(id));
-    btn.classList.toggle('all-selected', allSelected);
-    btn.querySelector('span') && (btn.querySelector('span').textContent = allSelected ? 'Deselect all' : 'Select all');
-    // Update text node
-    const textNode = [...btn.childNodes].find(n => n.nodeType === 3);
-    if (textNode) textNode.textContent = allSelected ? ' Deselect all' : ' Select all';
-  }
-
-  function getVisibleIds() {
-    return Array.from(document.querySelectorAll('.photo-card[data-id]')).map(c => c.dataset.id);
-  }
-
-  // Select-all button
-  document.getElementById('selectAllBtn').addEventListener('click', () => {
-    const visibleIds = getVisibleIds();
-    const allSelected = visibleIds.every(id => selectedIds.has(id));
-    if (allSelected) {
-      // Deselect all
-      visibleIds.forEach(id => selectedIds.delete(id));
-      document.querySelectorAll('.photo-card.selected').forEach(c => c.classList.remove('selected'));
-    } else {
-      // Select all visible
-      visibleIds.forEach(id => {
-        selectedIds.add(id);
-        const card = document.querySelector(`.photo-card[data-id="${id}"]`);
-        if (card) card.classList.add('selected');
-      });
-    }
-    updateBulkBar();
+    document.getElementById('bulkCount').textContent = selectedIds.size;
+    document.getElementById('bulkBar').classList.toggle('visible', selectedIds.size > 0);
     updateSelectAllBtn();
-  });
+  }
+  function updateSelectAllBtn() {
+    const button = document.getElementById('selectAllBtn');
+    const ids = getVisibleIds();
+    const allSelected = ids.length > 0 && ids.every(id => selectedIds.has(id));
+    button.classList.toggle('all-selected', allSelected);
+    document.getElementById('selectAllLabel').textContent = allSelected ? 'Deselect all' : 'Select all';
+    button.disabled = actionBusy || !ids.length;
+  }
+  function selectAllVisible() {
+    if (actionBusy) return;
+    const ids = getVisibleIds();
+    const deselect = ids.length > 0 && ids.every(id => selectedIds.has(id));
+    ids.forEach(id => { if (deselect) selectedIds.delete(id); else selectedIds.add(id); });
+    syncSelection();
+  }
+  function syncSelection() {
+    document.querySelectorAll('.photo-card[data-id]').forEach(card => {
+      card.classList.toggle('selected', selectedIds.has(card.dataset.id));
+      card.querySelector('.card-select-overlay').setAttribute('aria-checked', String(selectedIds.has(card.dataset.id)));
+    });
+    updateBulkBar();
+  }
+  async function bulkModerate(status) {
+    if (actionBusy || !['approved', 'rejected'].includes(status)) return;
+    const ids = getVisibleIds().filter(id => selectedIds.has(id));
+    if (!ids.length) return;
+    const button = document.getElementById(status === 'approved' ? 'bulkApproveBtn' : 'bulkRejectBtn');
+    const label = button.textContent;
+    setBusy(true);
+    let done = 0, failed = 0;
+    try {
+      for (const id of ids) {
+        button.textContent = `Working… (${done + failed}/${ids.length})`;
+        try {
+          await postAction({ action: 'moderate', id, status });
+          const photo = allPhotos.find(photo => photo.id === id);
+          if (photo) photo.status = status;
+          selectedIds.delete(id);
+          done++;
+        } catch { failed++; }
+      }
+      renderPhotos(); updateStats();
+      showToast(failed ? `${done} ${status}, ${failed} failed — still selected` : `${done} submission${done === 1 ? '' : 's'} ${status}`, failed ? 'error' : 'success');
+    } finally { button.textContent = label; setBusy(false); }
+  }
+  async function handleAction(action, id, card) {
+    if (actionBusy) return;
+    const overlay = card.querySelector('.delete-confirm');
+    if (action === 'delete' || action === 'delete-cancel') {
+      overlay.classList.toggle('visible', action === 'delete'); return;
+    }
+    const editor = card.querySelector('.caption-edit');
+    if (action === 'edit' && !editor.classList.contains('visible')) {
+      captionDrafts.set(id, editor.value);
+      editor.classList.add('visible');
+      card.querySelector('.btn-edit').textContent = '✓ Save';
+      editor.focus(); return;
+    }
+    if (!['approve', 'reject', 'edit', 'delete-confirm'].includes(action)) return;
+    setBusy(true);
+    const confirm = card.querySelector('.btn-confirm-yes');
+    if (action === 'delete-confirm') confirm.textContent = 'Deleting…';
+    try {
+      if (action === 'delete-confirm') {
+        await postAction({ action: 'delete', id });
+        allPhotos = allPhotos.filter(photo => photo.id !== id);
+        selectedIds.delete(id); captionDrafts.delete(id);
+        showToast('Deleted', 'success');
+      } else if (action === 'edit') {
+        const caption = editor.value.trim();
+        await postAction({ action: 'updateCaption', id, caption });
+        const photo = allPhotos.find(photo => photo.id === id);
+        if (photo) photo.caption = caption;
+        captionDrafts.delete(id);
+        showToast('Caption updated', 'success');
+      } else {
+        const status = action === 'approve' ? 'approved' : 'rejected';
+        await postAction({ action: 'moderate', id, status });
+        const photo = allPhotos.find(photo => photo.id === id);
+        if (photo) photo.status = status;
+        selectedIds.delete(id);
+        showToast(`Submission ${status}`, 'success');
+      }
+      renderPhotos(); updateStats();
+    } catch {
+      showToast(action === 'edit' ? 'Caption not saved — please retry'
+        : action === 'delete-confirm' ? 'Delete failed — please retry' : 'Action failed — please retry', 'error');
+    } finally { confirm.textContent = 'Delete'; setBusy(false); }
+  }
 
-  // Clear selection on tab switch
+  function disposeVideo(video) {
+    video.pause();
+    video.removeAttribute('src');
+    video.querySelectorAll('source').forEach(source => source.removeAttribute('src'));
+    video.load();
+  }
+  function closeLightbox() {
+    document.getElementById('lightbox').classList.remove('active');
+    disposeVideo(document.getElementById('lightboxVideo'));
+    document.getElementById('lightboxVideo').style.display = 'none';
+    const image = document.getElementById('lightboxImg');
+    image.removeAttribute('src'); image.style.display = 'block';
+  }
+  function openLightbox(url) {
+    closeLightbox();
+    const safeUrl = safeMediaUrl(url);
+    if (!safeUrl) return;
+    document.getElementById('lightboxImg').src = safeUrl;
+    document.getElementById('lightbox').classList.add('active');
+  }
+  function openLightboxVideo(url) {
+    closeLightbox();
+    const safeUrl = videoSrc(url);
+    if (!safeUrl) return;
+    document.getElementById('lightboxImg').style.display = 'none';
+    const video = document.getElementById('lightboxVideo');
+    video.src = safeUrl; video.style.display = 'block'; video.load();
+    document.getElementById('lightbox').classList.add('active');
+    video.play().catch(() => {});
+  }
+  function escHtml(value) {
+    return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function showToast(message, type = '') {
+    const toast = document.getElementById('toast');
+    clearTimeout(toastTimer);
+    toast.textContent = message; toast.className = 'toast show ' + type;
+    toastTimer = setTimeout(() => { toast.className = 'toast'; }, 3000);
+  }
+  function videoSrc(value) {
+    const url = safeMediaUrl(value);
+    const match = url.match(/[?&]id=([a-zA-Z0-9_-]+)/) || url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+    return match ? `https://drive.google.com/uc?export=download&id=${match[1]}` : url;
+  }
+
+  document.getElementById('loginBtn').addEventListener('click', doLogin);
+  document.getElementById('passInput').addEventListener('keydown', event => { if (event.key === 'Enter') doLogin(); });
   document.querySelectorAll('.tab').forEach(tab => {
     tab.addEventListener('click', () => {
+      if (actionBusy) return;
       selectedIds.clear();
+      currentTab = tab.dataset.tab;
+      document.querySelectorAll('.tab').forEach(other => other.classList.toggle('active', other === tab));
+      renderPhotos();
     });
   });
-
-  // Bulk action handlers
+  refreshBtn.addEventListener('click', () => loadPhotos());
+  document.getElementById('selectAllBtn').addEventListener('click', selectAllVisible);
   document.getElementById('bulkApproveBtn').addEventListener('click', () => bulkModerate('approved'));
   document.getElementById('bulkRejectBtn').addEventListener('click', () => bulkModerate('rejected'));
   document.getElementById('bulkCancelBtn').addEventListener('click', () => {
-    selectedIds.clear();
-    document.querySelectorAll('.photo-card.selected').forEach(c => c.classList.remove('selected'));
-    updateBulkBar();
-    updateSelectAllBtn();
+    if (actionBusy) return;
+    selectedIds.clear(); syncSelection();
   });
-
-  async function bulkModerate(status) {
-    const ids = Array.from(selectedIds);
-    if (!ids.length) return;
-
-    const btn = status === 'approved'
-      ? document.getElementById('bulkApproveBtn')
-      : document.getElementById('bulkRejectBtn');
-    const origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = `Working… (0/${ids.length})`;
-
-    let done = 0, failed = 0;
-    for (const id of ids) {
-      try {
-        const resp = await fetch(GAS_URL, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'moderate', id, status })
-        });
-        const json = await resp.json();
-        if (json.success) {
-          const photo = allPhotos.find(p => p.id === id);
-          if (photo) photo.status = status;
-          done++;
-        } else { failed++; }
-      } catch { failed++; }
-      btn.textContent = `Working… (${done + failed}/${ids.length})`;
-    }
-
-    btn.disabled = false;
-    btn.textContent = origText;
-    selectedIds.clear();
-
-    if (failed === 0) {
-      showToast(`${done} photo${done !== 1 ? 's' : ''} ${status}`, 'success');
-    } else {
-      showToast(`${done} ${status}, ${failed} failed`, 'error');
-    }
-
-    renderPhotos();
-    updateStats();
-  }
-
-  async function handleAction(action, id, card) {
-    if (action === 'delete') {
-      // Show confirm overlay
-      const overlay = card.querySelector('.delete-confirm');
-      if (overlay) overlay.classList.add('visible');
-      return;
-    }
-
-    if (action === 'delete-cancel') {
-      const overlay = card.querySelector('.delete-confirm');
-      if (overlay) overlay.classList.remove('visible');
-      return;
-    }
-
-    if (action === 'delete-confirm') {
-      const overlay = card.querySelector('.delete-confirm');
-      if (overlay) {
-        overlay.innerHTML = '<p style="color:white;font-size:0.8rem;">Deleting…</p>';
-      }
-      try {
-        const resp = await fetch(GAS_URL, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'delete', id })
-        });
-        const json = await resp.json();
-        if (json.success) {
-          // Remove from local array and re-render
-          allPhotos = allPhotos.filter(p => p.id !== id);
-          selectedIds.delete(id);
-          showToast('Deleted', 'success');
-          renderPhotos();
-          updateStats();
-        } else {
-          throw new Error(json.error || 'Delete failed');
-        }
-      } catch (e) {
-        showToast('Delete failed', 'error');
-        const overlay2 = card.querySelector('.delete-confirm');
-        if (overlay2) overlay2.classList.remove('visible');
-      }
-      return;
-    }
-
-    if (action === 'edit') {
-      const edit = card.querySelector('.caption-edit');
-      const display = card.querySelector('.card-caption');
-      if (edit.classList.contains('visible')) {
-        // Save
-        const newCaption = edit.value.trim();
-        try {
-          const resp = await fetch(GAS_URL, {
-            method: 'POST',
-            body: JSON.stringify({ action: 'updateCaption', id, caption: newCaption })
-          });
-          const json = await resp.json();
-          if (json.success) {
-            display.textContent = newCaption || 'No caption';
-            display.className = `card-caption ${newCaption ? '' : 'empty'}`;
-            const photo = allPhotos.find(p => p.id === id);
-            if (photo) photo.caption = newCaption;
-            showToast('Caption updated', 'success');
-          }
-        } catch { showToast('Failed to update', 'error'); }
-        edit.classList.remove('visible');
-        card.querySelector('.btn-edit').textContent = '✎ Edit';
-      } else {
-        edit.classList.add('visible');
-        card.querySelector('.btn-edit').textContent = '✓ Save';
-        edit.focus();
-      }
-      return;
-    }
-
-    const newStatus = action === 'approve' ? 'approved' : 'rejected';
-    try {
-      const resp = await fetch(GAS_URL, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'moderate', id, status: newStatus })
-      });
-      const json = await resp.json();
-      if (json.success) {
-        const photo = allPhotos.find(p => p.id === id);
-        if (photo) photo.status = newStatus;
-        showToast(`Photo ${newStatus}`, 'success');
-        renderPhotos();
-        updateStats();
-      } else { throw new Error(); }
-    } catch { showToast('Action failed', 'error'); }
-  }
-
-  // Lightbox
-  function closeLightbox() {
-    document.getElementById('lightbox').classList.remove('active');
-    const vid = document.getElementById('lightboxVideo');
-    vid.pause(); vid.src = ''; vid.style.display = 'none';
-    document.getElementById('lightboxImg').style.display = 'block';
-  }
   document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
-  document.getElementById('lightbox').addEventListener('click', e => { if (e.target === e.currentTarget) closeLightbox(); });
+  document.getElementById('lightbox').addEventListener('click', event => { if (event.target === event.currentTarget) closeLightbox(); });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeLightbox(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) document.querySelectorAll('video').forEach(video => video.pause());
+  });
+  setInterval(() => { if (checkLogin()) loadPhotos(true); }, 30000);
+  if (checkLogin()) { showApp(); loadPhotos(); }
 
-  function openLightbox(url) {
-    document.getElementById('lightboxVideo').style.display = 'none';
-    const img = document.getElementById('lightboxImg');
-    img.style.display = 'block';
-    img.src = url;
-    document.getElementById('lightbox').classList.add('active');
-  }
-
-  function openLightboxVideo(url, mimeType) {
-    document.getElementById('lightboxImg').style.display = 'none';
-    const vid = document.getElementById('lightboxVideo');
-    // Clear previous sources
-    vid.innerHTML = '';
-    const src = document.createElement('source');
-    src.src = videoSrc(url);
-    src.type = mimeType || 'video/mp4';
-    vid.appendChild(src);
-    vid.load();
-    vid.style.display = 'block';
-    document.getElementById('lightbox').classList.add('active');
-  }
-
-  function escHtml(str) {
-    if (!str) return '';
-    return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  }
-
-  function showToast(msg, type = '') {
-    const t = document.getElementById('toast');
-    t.textContent = msg;
-    t.className = 'toast show ' + type;
-    setTimeout(() => t.className = 'toast', 3000);
-  }
-
-  // Normalise Drive URLs for video — the uc?export=view format doesn't stream
-  // reliably in <video> tags. Convert to lh3.googleusercontent.com/d/FILE_ID.
-  function videoSrc(url) {
-    if (!url) return '';
-    const m = url.match(/[?&]id=([a-zA-Z0-9_-]+)/)
-           || url.match(/\/d\/([a-zA-Z0-9_-]+)/)
-           || url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
-    if (m) return `https://drive.google.com/uc?export=download&id=${m[1]}`;
-    return url;
-  }
 </script>
 </body>
 </html>
