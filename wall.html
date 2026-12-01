@@ -381,6 +381,57 @@
   }
   .login-deco::after { background: linear-gradient(90deg, var(--rose), transparent); }
   .login-deco span { color: var(--rose); font-size: 0.65rem; }
+
+  /* Static QR cards stay outside the scrolling photo lanes. */
+  :root {
+    --qr-image-size: clamp(120px, 22vh, 420px);
+    --qr-padding: 20px;
+    --qr-card-size: calc(var(--qr-image-size) + var(--qr-padding) * 2);
+    --qr-edge: clamp(12px, 1.2vh, 24px);
+  }
+  .scroll-area { margin-inline: calc(var(--qr-card-size) + var(--qr-edge) * 2); }
+  .wall-qr {
+    position: fixed;
+    bottom: var(--qr-edge);
+    width: var(--qr-card-size);
+    padding: var(--qr-padding);
+    z-index: 150;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(6px, 0.6vh, 12px);
+    border-radius: 14px;
+    background: #fff;
+    color: var(--text);
+    text-align: center;
+    text-decoration: none;
+    box-shadow: 0 4px 24px rgba(74,63,61,0.12);
+  }
+  .wall-qr--left { left: var(--qr-edge); }
+  .wall-qr--right { right: var(--qr-edge); }
+  .wall-qr img {
+    display: block;
+    width: var(--qr-image-size);
+    height: var(--qr-image-size);
+    object-fit: contain;
+  }
+  .wall-qr__title { font-size: clamp(12px, 1.6vh, 28px); font-weight: 500; line-height: 1.2; }
+  .wall-qr__subtitle { font-size: clamp(10px, 1.1vh, 20px); color: var(--text-light); line-height: 1.2; }
+  .qr-hint { left: 50%; right: auto; bottom: 0.2rem; transform: translateX(-50%); white-space: nowrap; pointer-events: none; }
+  @media (max-aspect-ratio: 2/1) {
+    :root { --qr-image-size: clamp(72px, 12vh, 132px); --qr-padding: 12px; }
+    .wall { padding-bottom: calc(var(--qr-card-size) + 64px + var(--qr-edge) * 2); }
+    .scroll-area { margin-inline: 0; }
+    .wall-qr__title { font-size: 12px; }
+    .wall-qr__subtitle { font-size: 10px; }
+  }
+  @media (max-height: 500px) {
+    :root { --qr-image-size: 72px; --qr-padding: 8px; --qr-edge: 8px; }
+    .wall-qr { border-radius: 8px; gap: 4px; }
+    .wall-qr__title { font-size: 11px; }
+    .wall-qr__subtitle { font-size: 9px; }
+  }
+
 </style>
 </head>
 <body>
@@ -424,6 +475,19 @@
     <div class="live-badge"><div class="live-dot"></div>Live</div>
   </div>
 </div>
+
+
+<!-- Camera access: the supplied QR bitmap is preserved, including its white border. -->
+<a class="wall-qr wall-qr--left" href="https://simbowen.github.io/weddingwall/camera.html?token=bzwedding26" target="_blank" rel="noopener noreferrer" aria-label="Open the guest camera app">
+  <img src="camera-qr.png" alt="Scan to open the guest camera app" width="1148" height="1148" decoding="async">
+  <span class="wall-qr__title">Scan to share</span>
+  <span class="wall-qr__subtitle">Your photos &amp; videos</span>
+</a>
+<a class="wall-qr wall-qr--right" href="https://simbowen.github.io/weddingwall/camera.html?token=bzwedding26" target="_blank" rel="noopener noreferrer" aria-label="Open the guest camera app">
+  <img src="camera-qr.png" alt="Scan to open the guest camera app" width="1148" height="1148" decoding="async">
+  <span class="wall-qr__title">Scan to share</span>
+  <span class="wall-qr__subtitle">Your photos &amp; videos</span>
+</a>
 
 <div class="qr-hint">Hover to pause &nbsp;·&nbsp; Updates every 15s</div>
 
@@ -563,6 +627,31 @@
   let pollInFlight = false;
   let photoSignature = '';
   let resizeFrame = null;
+  let randomRowIds = Array.from({ length: TRACK_COUNT }, () => []);
+
+  function shuffle(items, random = Math.random) {
+    const result = items.slice();
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  }
+
+  function randomiseRows(photos, random = Math.random) {
+    const byId = new Map(photos.map(photo => [photo.id, photo]));
+    // Keep existing photos in their rows and in the same relative order.
+    randomRowIds = randomRowIds.map(ids => ids.filter(id => byId.has(id)));
+    const assigned = new Set(randomRowIds.flat());
+    const additions = shuffle([...byId.values()].filter(photo => !assigned.has(photo.id)), random);
+    for (const photo of additions) {
+      const shortest = Math.min(...randomRowIds.map(ids => ids.length));
+      const choices = randomRowIds.filter(ids => ids.length === shortest);
+      const row = choices[Math.floor(random() * choices.length)];
+      row.splice(Math.floor(random() * (row.length + 1)), 0, photo.id);
+    }
+    return randomRowIds.map(ids => ids.map(id => byId.get(id)));
+  }
 
   function signature(photos) {
     return JSON.stringify(photos.map(p => [p.id, p.driveUrl, p.thumbnailUrl,
@@ -716,8 +805,7 @@
       isPortrait: await detectPortrait(photo) })));
     if (version !== populationVersion) return;
 
-    const rows = Array.from({ length: TRACK_COUNT }, () => []);
-    prepared.forEach((photo, i) => rows[i % TRACK_COUNT].push(photo));
+    const rows = randomiseRows(prepared);
     const dimensions = rows.map((_, ti) => {
       const track = document.getElementById(`inner${ti}`).parentElement;
       return { width: track.clientWidth, height: track.clientHeight || 200 };
@@ -726,7 +814,7 @@
     for (let ti = 0; ti < TRACK_COUNT; ti++) {
       const inner = document.getElementById(`inner${ti}`);
       const old = trackStates[ti];
-      let rowPhotos = rows[ti].length ? rows[ti] : prepared;
+      let rowPhotos = rows[ti].length ? rows[ti] : shuffle(prepared);
       const rowSignature = signature(rowPhotos);
       if (old && old.signature === rowSignature) continue;
       const anchor = old?.tiles[old.cursor];
