@@ -1,0 +1,8 @@
+.env
+.env.*
+*.local.js
+*.local.json
+credentials*.json
+client_secret*.json
+*.zip
+node_modules/

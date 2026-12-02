@@ -662,8 +662,10 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="backend-config.js"></script>
+<script src="backend-api.js"></script>
 <script>
-  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwMTZYvLpvSGnOR-FV1KJn72fQm3eyU5QqFVrSk2ri7jPiPqYcQjqPKKm-omKPWXOKC/exec';
+  const GAS_URL = WeddingWallBackend.endpoint;
   const PASSCODE_HASH = 'f363ff74323b3147ac864ab0661a4a727dc39b8e91d0e27d623859366855b888';
   let allPhotos = [];
   let currentTab = 'pending';
@@ -679,12 +681,16 @@
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
     return [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, '0')).join('');
   }
-  function checkLogin() { return sessionStorage.getItem('mod_auth') === 'true'; }
+  function checkLogin() { return WeddingWallBackend.isDirect ? WeddingWallBackend.hasSession() : sessionStorage.getItem('mod_auth') === 'true'; }
   async function doLogin() {
     const button = document.getElementById('loginBtn');
     if (button.disabled) return;
     button.disabled = true;
     try {
+      if (WeddingWallBackend.isDirect) {
+        await WeddingWallBackend.login(document.getElementById('passInput').value);
+        document.getElementById('passInput').value = '';
+      } else {
       const hash = await sha256(document.getElementById('passInput').value);
       if (hash !== PASSCODE_HASH) {
         document.getElementById('loginError').textContent = 'Incorrect passcode';
@@ -692,6 +698,7 @@
         return;
       }
       sessionStorage.setItem('mod_auth', 'true');
+      }
       showApp();
       await loadPhotos();
     } catch { document.getElementById('loginError').textContent = 'Unable to sign in. Please try again.'; }
@@ -714,7 +721,7 @@
     } finally { clearTimeout(timeout); }
   }
   function postAction(payload) {
-    return requestJSON(GAS_URL, { method: 'POST', body: JSON.stringify(payload) });
+    return WeddingWallBackend.isDirect ? WeddingWallBackend.request(payload.action, payload) : requestJSON(GAS_URL, { method: 'POST', body: JSON.stringify(payload) });
   }
   async function loadPhotos(silent = false) {
     if (loadInFlight || actionBusy || (silent && (document.hidden || captionDrafts.size))) return;
@@ -722,7 +729,7 @@
     const version = dataVersion;
     if (!silent) refreshBtn.classList.add('spinning');
     try {
-      const result = await requestJSON(`${GAS_URL}?action=list`);
+      const result = await (WeddingWallBackend.isDirect ? WeddingWallBackend.request('list') : requestJSON(`${GAS_URL}?action=list`));
       if (version !== dataVersion || actionBusy) return;
       if (!Array.isArray(result.photos)) throw new Error('Invalid photo list');
       const photos = result.photos.map(photo => ({ ...photo, id: String(photo.id),
@@ -807,11 +814,11 @@
           <button class="action-btn btn-reject ${status === 'rejected' ? 'active' : ''}" data-action="reject">✕ Reject</button>
           <button class="action-btn btn-edit" data-action="edit">✎ Edit</button>
           <a class="action-btn btn-original" target="_blank" rel="noopener noreferrer">Original ↗</a>
-          <button class="action-btn btn-delete" data-action="delete" aria-label="Delete submission">🗑</button>
+          <button class="action-btn btn-delete" data-action="delete" aria-label="${WeddingWallBackend.isDirect ? 'Archive submission' : 'Delete submission'}">🗑</button>
         </div>
         <div class="delete-confirm">
-          <p>Delete this submission and its stored media?</p>
-          <div class="delete-confirm-btns"><button class="btn-confirm-yes" data-action="delete-confirm">Delete</button><button class="btn-confirm-no" data-action="delete-cancel">Cancel</button></div>
+          <p>${WeddingWallBackend.isDirect ? 'Archive this submission? Its original will be retained.' : 'Delete this submission and its stored media?'}</p>
+          <div class="delete-confirm-btns"><button class="btn-confirm-yes" data-action="delete-confirm">${WeddingWallBackend.isDirect ? 'Archive' : 'Delete'}</button><button class="btn-confirm-no" data-action="delete-cancel">Cancel</button></div>
         </div>
       </div>`;
     const media = card.querySelector('.card-img');
@@ -932,13 +939,13 @@
     if (!['approve', 'reject', 'edit', 'delete-confirm'].includes(action)) return;
     setBusy(true);
     const confirm = card.querySelector('.btn-confirm-yes');
-    if (action === 'delete-confirm') confirm.textContent = 'Deleting…';
+    if (action === 'delete-confirm') confirm.textContent = WeddingWallBackend.isDirect ? 'Archiving…' : 'Deleting…';
     try {
       if (action === 'delete-confirm') {
         await postAction({ action: 'delete', id });
         allPhotos = allPhotos.filter(photo => photo.id !== id);
         selectedIds.delete(id); captionDrafts.delete(id);
-        showToast('Deleted', 'success');
+        showToast(WeddingWallBackend.isDirect ? 'Archived; original retained' : 'Deleted', 'success');
       } else if (action === 'edit') {
         const caption = editor.value.trim();
         await postAction({ action: 'updateCaption', id, caption });
@@ -957,8 +964,8 @@
       renderPhotos(); updateStats();
     } catch {
       showToast(action === 'edit' ? 'Caption not saved — please retry'
-        : action === 'delete-confirm' ? 'Delete failed — please retry' : 'Action failed — please retry', 'error');
-    } finally { confirm.textContent = 'Delete'; setBusy(false); }
+        : action === 'delete-confirm' ? (WeddingWallBackend.isDirect ? 'Archive failed — please retry' : 'Delete failed — please retry') : 'Action failed — please retry', 'error');
+    } finally { confirm.textContent = WeddingWallBackend.isDirect ? 'Archive' : 'Delete'; setBusy(false); }
   }
 
   function disposeVideo(video) {
@@ -1006,6 +1013,11 @@
     return match ? `https://drive.google.com/uc?export=download&id=${match[1]}` : url;
   }
 
+  window.addEventListener('weddingwall-auth-expired', () => {
+    document.getElementById('mainApp').classList.remove('active');
+    document.getElementById('loginGate').style.display = '';
+    document.getElementById('loginError').textContent = 'Your session ended. Please sign in again.';
+  });
   document.getElementById('loginBtn').addEventListener('click', doLogin);
   document.getElementById('passInput').addEventListener('keydown', event => { if (event.key === 'Enter') doLogin(); });
   document.querySelectorAll('.tab').forEach(tab => {
