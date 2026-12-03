@@ -767,6 +767,7 @@
 <script src="backend-config.js"></script>
 <script src="backend-api.js"></script>
 <script src="direct-upload-client.js"></script>
+<script src="drive-upload-client.js"></script>
 <script>
   // ── CONFIG ────────────────────────────────────────────────
   const GAS_URL = WeddingWallBackend.endpoint;
@@ -1170,7 +1171,10 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   }
 
   if (WeddingWallBackend.isDirect) {
-  const uploadClient = createDirectUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.direct });
+  const uploadClient = WeddingWallBackend.isDrive
+    ? createDriveUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.drive,
+        post: (action, payload) => WeddingWallBackend.request(action, payload) })
+    : createDirectUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.direct });
   document.getElementById('submitBtn').addEventListener('click', async () => {
     if (uploadInProgress) return;
     if (!capturedFiles.length) { showToast('No photo to upload', 'error'); return; }

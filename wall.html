@@ -539,8 +539,8 @@
 
   async function fetchPhotos() {
     try {
-      const resp = await fetch(WeddingWallBackend.wallUrl());
-      const json = await resp.json();
+      const json = WeddingWallBackend.isDrive ? await WeddingWallBackend.request('wall')
+        : await (await fetch(WeddingWallBackend.wallUrl())).json();
       if (json.success && json.photos) {
         return json.photos;
       }

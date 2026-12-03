@@ -10,4 +10,9 @@ window.WeddingWallConfig = Object.freeze({
     cloudName: '',
     assetPrefix: 'weddingwall-live-20261202',
   },
+  drive: {
+    endpoint: '',
+    uploadKey: '',
+    environment: 'production', // Isolated previews inject their own explicit TEST config.
+  },
 });

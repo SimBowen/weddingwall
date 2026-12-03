@@ -1,5 +1,7 @@
 # Direct uploads: production setup and rollback
 
+**Current status:** production remains on the legacy backend. Cloudinary activation was declined because larger originals are required. The new Drive path is an isolated, owner-only rehearsal, documented in [apps-script/drive-test/README.md](apps-script/drive-test/README.md). Do not activate either alternative using these old Cloudinary setup steps without preparing and verifying the intended production service.
+
 The repository now supports two backends through `backend-config.js`. It currently selects **legacy**, so publishing this branch alone does not switch existing uploads or moderation. The tested Cloudinary upload path is included, but its synthetic TEST project is deliberately rejected by the production camera.
 
 ## Create the separate production backend first
