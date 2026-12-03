@@ -764,9 +764,13 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="backend-config.js"></script>
+<script src="backend-api.js"></script>
+<script src="direct-upload-client.js"></script>
+<script src="drive-upload-client.js"></script>
 <script>
   // ── CONFIG ────────────────────────────────────────────────
-  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwMTZYvLpvSGnOR-FV1KJn72fQm3eyU5QqFVrSk2ri7jPiPqYcQjqPKKm-omKPWXOKC/exec';
+  const GAS_URL = WeddingWallBackend.endpoint;
 
   // SHA-256 hash of URL token — share as: camera.html?token=bzwedding26
   // To change: run in console: crypto.subtle.digest('SHA-256', new TextEncoder().encode('your_token'))
@@ -1049,6 +1053,11 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
           capturedFiles = [{ blob: file, isPortrait, isVideo: false }];
           showSinglePreview(url, isPortrait, false);
         };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          showToast('This photo format cannot be opened. Please export it as JPEG and try again.', 'error');
+          startCamera();
+        };
         img.src = url;
       }
     } else {
@@ -1067,11 +1076,15 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
             const isPortrait = await getIsPortrait(file, img);
             resolve({ blob: file, isPortrait, url, isVideo: false });
           };
+          img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
           img.src = url;
         }
       }))).then(results => {
-        capturedFiles = results;
-        showMultiPreview(results);
+        const supported = results.filter(Boolean);
+        if (supported.length !== results.length) showToast('Some photos could not be opened. Export those as JPEG and try again.', 'error');
+        capturedFiles = supported;
+        if (supported.length) showMultiPreview(supported);
+        else startCamera();
       });
     }
     e.target.value = '';
@@ -1142,18 +1155,92 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   }
 
   document.getElementById('retakeBtn').addEventListener('click', () => {
+    if (uploadInProgress) return;
+    setUploadControls(false);
     capturedFiles = [];
     showScreen('cameraScreen');
     startCamera();
   });
 
   document.getElementById('retakeBtnMulti').addEventListener('click', () => {
+    if (uploadInProgress) return;
+    setUploadControls(false);
     capturedFiles = [];
     showScreen('cameraScreen');
     // Trigger gallery immediately for re-selection
     document.getElementById('galleryInput').click();
   });
 
+  let uploadInProgress = false;
+  function setUploadControls(busy, keepMetadata = false) {
+    ['retakeBtn', 'retakeBtnMulti', 'anotherBtn', 'galleryBtn', 'shutterBtn', 'recordBtn', 'flipBtn']
+      .forEach(id => { const button = document.getElementById(id); if (button) button.disabled = busy; });
+    ['nameInput', 'captionInput'].forEach(id => { document.getElementById(id).disabled = busy || keepMetadata; });
+    document.getElementById('submitBtn').disabled = busy;
+  }
+
+  if (WeddingWallBackend.isDirect) {
+  const uploadClient = WeddingWallBackend.isDrive
+    ? createDriveUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.drive,
+        video: {cloudName: CLOUDINARY_CLOUD_NAME, preset: CLOUDINARY_PRESET},
+        post: (action, payload) => WeddingWallBackend.request(action, payload) })
+    : createDirectUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.direct });
+  document.getElementById('submitBtn').addEventListener('click', async () => {
+    if (uploadInProgress) return;
+    if (!capturedFiles.length) { showToast('No photo to upload', 'error'); return; }
+    uploadInProgress = true;
+    setUploadControls(true);
+    const button = document.getElementById('submitBtn');
+    const progress = document.getElementById('progressBar');
+    const fill = document.getElementById('progressFill');
+    const status = document.getElementById('uploadStatus');
+    progress.classList.add('active');
+    try {
+      button.textContent = 'Connecting…';
+      await uploadClient.ensureReady(message => { status.textContent = message; });
+      const metadata = { name: document.getElementById('nameInput').value.trim() || 'Guest',
+        caption: document.getElementById('captionInput').value.trim() };
+      capturedFiles.forEach(entry => { if (!entry.uploadJob) entry.uploadJob = uploadClient.createJob(entry, metadata); });
+      const total = capturedFiles.length;
+      for (const [i, entry] of capturedFiles.entries()) {
+        const job = entry.uploadJob;
+        if (job.status === 'uploaded') continue;
+        button.textContent = `Uploading ${i + 1} of ${total}…`;
+        status.textContent = 'Keep this page open while your moments upload.';
+        try { await uploadClient.upload(job, message => { status.textContent = message; }); }
+        catch { /* Keep this same job/ID for the retry button. */ }
+        const done = capturedFiles.filter(item => item.uploadJob.status === 'uploaded').length;
+        fill.style.width = `${done / total * 100}%`;
+      }
+      const done = capturedFiles.filter(entry => entry.uploadJob.status === 'uploaded').length;
+      const remaining = total - done;
+      if (!remaining) {
+        status.textContent = '';
+        showScreen('successScreen');
+        document.querySelector('.success-sub').innerHTML = total > 1
+          ? `Your ${total} moments have been shared.<br>Look out for them on the photo wall!`
+          : `Your ${capturedFiles[0].isVideo ? 'video' : 'photo'} has been shared.<br>Look out for it on the photo wall!`;
+      } else {
+        button.textContent = `Retry ${remaining} remaining`;
+        status.textContent = `${done} of ${total} uploaded. Retry the remaining ${remaining}; keep this page open.`;
+        showToast(`${remaining} upload${remaining === 1 ? '' : 's'} need retrying. Completed uploads will be skipped.`, 'error');
+      }
+    } catch {
+      button.textContent = 'Try again';
+      status.textContent = 'Uploads are temporarily unavailable. Please keep this page open and try again.';
+    } finally {
+      uploadInProgress = false;
+      progress.classList.remove('active');
+      setUploadControls(false, capturedFiles.some(entry => entry.uploadJob));
+    }
+  });
+  window.addEventListener('beforeunload', event => {
+    if (uploadInProgress || capturedFiles.some(entry => entry.uploadJob && entry.uploadJob.status !== 'uploaded')) {
+      event.preventDefault(); event.returnValue = '';
+    }
+  });
+
+  } else {
   document.getElementById('submitBtn').addEventListener('click', async () => {
     if (!capturedFiles.length) { showToast('No photo to upload', 'error'); return; }
 
@@ -1263,8 +1350,13 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     }, 300);
   });
 
+
+  }
+
   // ── Success ───────────────────────────────────────────────
   document.getElementById('anotherBtn').addEventListener('click', () => {
+    if (uploadInProgress) return;
+    setUploadControls(false);
     capturedFiles = [];
     document.getElementById('nameInput').value = '';
     document.getElementById('captionInput').value = '';

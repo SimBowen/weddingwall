@@ -491,9 +491,11 @@
 
 <div class="qr-hint">Hover to pause &nbsp;·&nbsp; Updates every 15s</div>
 
+<script src="backend-config.js"></script>
+<script src="backend-api.js"></script>
 <script>
   // ── CONFIG ──────────────────────────────────────────────────────────────
-  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwMTZYvLpvSGnOR-FV1KJn72fQm3eyU5QqFVrSk2ri7jPiPqYcQjqPKKm-omKPWXOKC/exec';
+  const GAS_URL = WeddingWallBackend.endpoint;
   const POLL_INTERVAL = 15000; // ms
 
   // SHA-256 hash of the passcode (same as moderate.html)
@@ -537,8 +539,8 @@
 
   async function fetchPhotos() {
     try {
-      const resp = await fetch(`${GAS_URL}?action=wall`);
-      const json = await resp.json();
+      const json = WeddingWallBackend.isDrive ? await WeddingWallBackend.request('wall')
+        : await (await fetch(WeddingWallBackend.wallUrl())).json();
       if (json.success && json.photos) {
         return json.photos;
       }
