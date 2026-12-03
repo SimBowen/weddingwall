@@ -13,14 +13,16 @@ function setup(options = {}) {
   const elements = new Map();
   const encodedPhotos = [];
   const requests = [];
-  function element() {
+  function element(tag = 'div') {
     const classes = new Set();
-    return { style: {}, value: '', children: [], handlers: {},
+    return { style: {}, value: '', children: [], handlers: {}, tagName: tag.toUpperCase(),
+      set id(value){this.elementId=value;elements.set(value,this);},get id(){return this.elementId;},
+      pause(){},load(){},removeAttribute(name){delete this[name];},
       classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x) },
       addEventListener(name, fn) { this.handlers[name] = fn; },
       appendChild(child) { this.children.push(child); },
       click() { this.clicked = true; return this.handlers.click?.(); },
-      remove() {},
+      remove() {if(this.id)elements.delete(this.id);},
     };
   }
   const get = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
@@ -58,6 +60,7 @@ function setup(options = {}) {
       if (options.responder) return options.responder(payload);
       return { json: async () => ({ success: true, uploadProtocol: 2, requestId: payload.requestId }) };
     },
+    ...options.globals,
   });
   vm.runInContext(script, context);
   return { get, context, encodedPhotos, requests };
