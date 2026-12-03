@@ -1,0 +1,68 @@
+:root {
+  color-scheme: light;
+  --cream: #f4efe8;
+  --warm: #eee7e5;
+  --warm-white: #fcf9f5;
+  --blush: #e8d4dc;
+  --rose: #c6a1b4;
+  --dusty: #92758d;
+  --sage: #b6c5b0;
+  --gold: #b79a68;
+  --lavender: #c7bfd8;
+  --sky: #bdd8e7;
+  --text: #3e3843;
+  --text-light: #746b78;
+  --surface: #fcf9f5;
+  --line: #d8ccd6;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --cream: #20212c;
+  --warm: #2b2a39;
+  --warm-white: #2c2b38;
+  --blush: #493b4c;
+  --rose: #ccacc0;
+  --dusty: #d4c0df;
+  --sage: #b6cbb3;
+  --gold: #d6b781;
+  --lavender: #c1aed5;
+  --sky: #a9cee4;
+  --text: #f3eee8;
+  --text-light: #c7bfce;
+  --surface: #2c2b38;
+  --line: #51475b;
+}
+body[data-page="wall"] { background: var(--cream); }
+.display-controls {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 250;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 clamp(12px, 1vh, 20px)/1.3 'Jost', sans-serif;
+  color: var(--text);
+}
+.display-controls button, .display-controls select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 10px;
+  min-height: 36px;
+  cursor: pointer;
+}
+.display-controls button:focus-visible, .display-controls select:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.display-controls label { display: flex; align-items: center; gap: 6px; }
+body[data-page="camera"] .display-controls { top: max(74px, calc(env(safe-area-inset-top) + 66px)); }
+.field-input, .login-input, .login-box { background: var(--surface); color: var(--text); border-color: var(--line); }
+.wall-qr { color: #3e3843; border: 1px solid #d8ccd6; }
+.wall-qr__subtitle { color: #746b78; }
+:root[data-theme="dark"] .submit-btn, :root[data-theme="dark"] .login-btn { color: #262330; }
+:root[data-theme="dark"] .toast:not(.error):not(.success) { color: #262330; }
+@media (max-width: 700px) {
+  body[data-page="wall"] .wall-header { padding-top: 54px; }
+  .display-controls { font-size: 12px; }
+}

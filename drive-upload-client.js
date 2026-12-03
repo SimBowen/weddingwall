@@ -143,11 +143,12 @@ function createDriveUploadClient(options) {
     } catch(error){job.status='failed';job.error=error.message;throw error;}
   }
   async function uploadVideo(job,onStatus) {
+    if(!job.blob||!job.blob.size)throw fail('Your video is not ready. Please record or select it again.');
     const video=options.video;
     if(!video?.cloudName||!video?.preset)throw fail('Video uploads are not configured.');
     job.status='uploading';
     if(!job.prepared)job.prepared={...job.metadata,requestId:job.requestId,uploadProtocol:4,mediaType:'video',
-      mimeType:job.blob.type||'video/mp4',bytes:job.blob.size,md5:await hash(job.blob)};
+      mimeType:(job.blob.type||'video/mp4').split(';')[0].trim().toLowerCase(),bytes:job.blob.size,md5:await hash(job.blob)};
     if(!job.intent)job.intent=await rpc('uploadIntent',job.prepared,onStatus);
     if(job.intent.receipt){job.receipt=job.intent.receipt;job.status='uploaded';return job.receipt;}
     if(job.intent.requestId!==job.requestId||job.intent.transport!=='cloudinary-legacy-video'||

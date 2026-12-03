@@ -232,11 +232,12 @@
     max-height: 55vh;
   }
 
-  #previewImg {
+  #previewImg, #previewVideo {
     width: 100%; height: 100%;
     object-fit: cover;
     display: block;
   }
+  #previewVideo { object-fit: contain; }
 
   .retake-btn {
     position: absolute;
@@ -432,7 +433,7 @@
     overflow: hidden;
     position: relative;
   }
-  .thumb-item img {
+  .thumb-item img, .thumb-item video {
     width: 100%; height: 100%;
     object-fit: cover; display: block;
   }
@@ -639,8 +640,10 @@
     .record-btn-inner { width: 14px; height: 14px; }
   }
 </style>
+<link rel="stylesheet" href="appearance.css">
+<script src="appearance.js"></script>
 </head>
-<body>
+<body data-page="camera">
 
 <div id="flashOverlay"></div>
 <input type="file" id="galleryInput" accept="image/*,video/*" multiple>
@@ -714,7 +717,7 @@
 
     <!-- Video disclaimer -->
     <p class="video-disclaimer" id="videoDisclaimer">
-      Preview may appear black — your video has been captured and is ready to share.
+      Tap play to review your video before sharing.
     </p>
 
     <!-- Multi-photo thumbnail strip (gallery uploads) -->
@@ -824,8 +827,8 @@
   let recordingTimer     = null;
   let recordingTimeout   = null;
   let recordingStart     = null;
-  let videoThumbUrl      = null;
-  let videoThumbIsPortrait = false;
+  let recordingFinalizing = false;
+  let previewObjectUrl = null;
 
   const videoEl    = document.getElementById('videoEl');
   const camPrompt  = document.getElementById('camPrompt');
@@ -853,12 +856,12 @@
 
   document.getElementById('shutterBtn').addEventListener('click', async () => {
     if (!cameraStarted) { await startCamera(); return; }
-    if (mediaRecorder && mediaRecorder.state === 'recording') return; // ignore during recording
+    if (recordingFinalizing || mediaRecorder && mediaRecorder.state === 'recording') return;
     captureFrame();
   });
 
   document.getElementById('flipBtn').addEventListener('click', () => {
-    if (mediaRecorder && mediaRecorder.state === 'recording') return;
+    if (recordingFinalizing || mediaRecorder && mediaRecorder.state === 'recording') return;
     facingMode = facingMode === 'environment' ? 'user' : 'environment';
     if (cameraStarted) startCamera();
   });
@@ -874,19 +877,18 @@
   });
 
   function startRecording() {
-    if (!stream) return;
+    if (!stream || recordingFinalizing) return;
+    if (typeof MediaRecorder === 'undefined') { showToast('Video recording is unavailable here. Please use gallery upload.', 'error'); return; }
     recordedChunks = [];
 
-const mimeType = MediaRecorder.isTypeSupported('video/mp4')
-      ? 'video/mp4'
-      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
-
-    mediaRecorder = new MediaRecorder(stream, { mimeType });
+    const mimeType = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm']
+      .find(type => MediaRecorder.isTypeSupported(type));
+    try { mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : {}); }
+    catch (error) { showToast('Unable to start video recording. Please use gallery upload.', 'error'); return; }
     mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
     mediaRecorder.onstop = finishRecording;
-    mediaRecorder.start(100);
+    try { mediaRecorder.start(100); }
+    catch (error) { showToast('Unable to start video recording. Please use gallery upload.', 'error'); return; }
 
     document.getElementById('recordBtn').classList.add('recording');
     document.getElementById('recTimer').classList.remove('hidden');
@@ -917,12 +919,14 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   }
 
   function stopRecording() {
+    if(recordingFinalizing)return;
     clearTimeout(recordingTimeout);
     clearInterval(recordingTimer);
     recordingTimeout = null;
     recordingTimer   = null;
 
     if (mediaRecorder && mediaRecorder.state === 'recording') {
+      recordingFinalizing = true;
       mediaRecorder.stop();
     }
     document.getElementById('recordBtn').classList.remove('recording');
@@ -932,10 +936,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     ring.style.display = 'none';
     document.getElementById('countdownCircle').style.strokeDashoffset = 0;
 
-    // Navigate to submit immediately with the still — don't wait for blob
-    stopCamera();
-    capturedFiles = [{ blob: null, isPortrait: videoThumbIsPortrait, isVideo: true }];
-    showSinglePreview(null, videoThumbIsPortrait, true);
+    // Keep the stream alive until the recorder delivers its final data and stop event.
   }
 
   function updateRecordingTimer() {
@@ -948,11 +949,12 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   function finishRecording() {
     const mimeType = mediaRecorder.mimeType || 'video/webm';
     const blob     = new Blob(recordedChunks, { type: mimeType });
-    // Update capturedFiles with the real blob — UI is already on submit screen
-    if (capturedFiles.length > 0 && capturedFiles[0].isVideo) {
-      capturedFiles[0].blob = blob;
-      capturedFiles[0].mimeType = mimeType;
-    }
+    recordingFinalizing = false;
+    const isPortrait = videoEl.videoHeight > videoEl.videoWidth;
+    stopCamera();
+    if(!blob.size){ capturedFiles=[];showToast('No video was recorded. Please try again.', 'error');return; }
+    capturedFiles = [{blob, mimeType, isPortrait, isVideo:true}];
+    showSinglePreview(URL.createObjectURL(blob), isPortrait, true);
   }
 
   function captureFrame() {
@@ -1026,6 +1028,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   });
 
   document.getElementById('galleryInput').addEventListener('change', e => {
+    if(recordingFinalizing || mediaRecorder?.state === 'recording'){e.target.value='';return;}
     const files = Array.from(e.target.files);
     if (!files.length) return;
     stopCamera();
@@ -1092,6 +1095,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
 
   // ── Submit screen ─────────────────────────────────────────
   function showSinglePreview(objectUrl, isPortrait, isVideo = false) {
+    clearVideoPreview();
     document.getElementById('previewWrap').style.display = '';
     document.getElementById('thumbStripWrap').classList.remove('active');
     document.getElementById('previewWrap').className =
@@ -1103,13 +1107,13 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     if (isVideo) {
       badge.style.display = 'flex';
       document.getElementById('previewWrap').style.background = '#1a1414';
-      if (disclaimer) disclaimer.style.display = 'block';
-      if (videoThumbUrl) {
-        img.src = videoThumbUrl;
-        img.style.display = 'block';
-      } else {
-        img.style.display = 'none';
-      }
+      if (disclaimer) { disclaimer.textContent='Tap play to review your video before sharing.';disclaimer.style.display = 'block'; }
+      img.style.display = 'none';
+      const video = document.createElement('video');
+      video.id='previewVideo';video.controls=true;video.playsInline=true;video.preload='metadata';
+      video.src=objectUrl;previewObjectUrl=objectUrl;
+      video.onerror=()=>{if(disclaimer)disclaimer.textContent='This browser cannot preview this video format. You can still upload the selected video.';};
+      document.getElementById('previewWrap').appendChild(video);
     } else {
       document.getElementById('previewWrap').style.background = '';
       if (disclaimer) disclaimer.style.display = 'none';
@@ -1121,7 +1125,14 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     goToSubmitScreen();
   }
 
+  function clearVideoPreview(){
+    const video=document.getElementById('previewVideo');
+    if(video&&video.tagName==='VIDEO'){video.pause();video.removeAttribute('src');video.load();video.remove();}
+    if(previewObjectUrl){URL.revokeObjectURL(previewObjectUrl);previewObjectUrl=null;}
+  }
+
   function showMultiPreview(results) {
+    clearVideoPreview();
     document.getElementById('previewWrap').style.display = 'none';
     const wrap  = document.getElementById('thumbStripWrap');
     const strip = document.getElementById('thumbStrip');
@@ -1129,9 +1140,10 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     results.forEach((r, i) => {
       const item = document.createElement('div');
       item.className = 'thumb-item';
-      const img = document.createElement('img');
-      img.src = r.url;
-      item.appendChild(img);
+      const media = document.createElement(r.isVideo ? 'video' : 'img');
+      media.src = r.url;
+      if(r.isVideo){media.controls=true;media.playsInline=true;media.preload='metadata';}
+      item.appendChild(media);
       // Badge on first tile showing count
       if (i === 0) {
         const badge = document.createElement('div');
@@ -1158,6 +1170,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     if (uploadInProgress) return;
     setUploadControls(false);
     capturedFiles = [];
+    clearVideoPreview();
     showScreen('cameraScreen');
     startCamera();
   });
@@ -1166,6 +1179,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     if (uploadInProgress) return;
     setUploadControls(false);
     capturedFiles = [];
+    clearVideoPreview();
     showScreen('cameraScreen');
     // Trigger gallery immediately for re-selection
     document.getElementById('galleryInput').click();
@@ -1188,6 +1202,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   document.getElementById('submitBtn').addEventListener('click', async () => {
     if (uploadInProgress) return;
     if (!capturedFiles.length) { showToast('No photo to upload', 'error'); return; }
+    if (recordingFinalizing || capturedFiles.some(entry=>!entry.blob||!entry.blob.size)) { showToast('Your video is still being prepared. Please wait.', 'error');return; }
     uploadInProgress = true;
     setUploadControls(true);
     const button = document.getElementById('submitBtn');
@@ -1215,6 +1230,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
       const done = capturedFiles.filter(entry => entry.uploadJob.status === 'uploaded').length;
       const remaining = total - done;
       if (!remaining) {
+        clearVideoPreview();
         status.textContent = '';
         showScreen('successScreen');
         document.querySelector('.success-sub').innerHTML = total > 1
@@ -1222,12 +1238,13 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
           : `Your ${capturedFiles[0].isVideo ? 'video' : 'photo'} has been shared.<br>Look out for it on the photo wall!`;
       } else {
         button.textContent = `Retry ${remaining} remaining`;
-        status.textContent = `${done} of ${total} uploaded. Retry the remaining ${remaining}; keep this page open.`;
+        const failed = capturedFiles.find(entry => entry.uploadJob.status !== 'uploaded');
+        status.textContent = `${done} of ${total} uploaded. ${failed?.uploadJob.error || 'Please retry the remaining uploads.'} Keep this page open.`;
         showToast(`${remaining} upload${remaining === 1 ? '' : 's'} need retrying. Completed uploads will be skipped.`, 'error');
       }
-    } catch {
+    } catch (error) {
       button.textContent = 'Try again';
-      status.textContent = 'Uploads are temporarily unavailable. Please keep this page open and try again.';
+      status.textContent = `${error.message || 'Uploads are temporarily unavailable.'} Please keep this page open and try again.`;
     } finally {
       uploadInProgress = false;
       progress.classList.remove('active');
@@ -1358,6 +1375,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
     if (uploadInProgress) return;
     setUploadControls(false);
     capturedFiles = [];
+    clearVideoPreview();
     document.getElementById('nameInput').value = '';
     document.getElementById('captionInput').value = '';
     document.getElementById('thumbStrip').innerHTML = '';

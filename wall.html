@@ -435,8 +435,10 @@
   }
 
 </style>
+<link rel="stylesheet" href="appearance.css">
+<script src="appearance.js"></script>
 </head>
-<body>
+<body data-page="wall">
 
 
 <!-- Login Gate -->
@@ -705,11 +707,13 @@
   }
 
   function startAnimation() {
-    if (rafId === null && !document.hidden && trackStates.some(s => s && !s.paused)) {
+    if ((window.WeddingWallDisplaySettings?.speedMultiplier ?? 1) > 0 && rafId === null && !document.hidden && trackStates.some(s => s && !s.paused)) {
       lastTime = null;
       rafId = requestAnimationFrame(tick);
     }
   }
+
+  window.addEventListener('weddingwall-speed-change', () => { stopAnimation(); startAnimation(); });
 
   function releaseTrack(state) {
     state.observer?.disconnect();
@@ -856,13 +860,14 @@
     rafId = null;
     const dt = lastTime === null ? 0 : Math.min((now - lastTime) / 1000, 0.1);
     lastTime = now;
+    const speedMultiplier = window.WeddingWallDisplaySettings?.speedMultiplier ?? 1;
     trackStates.forEach(state => {
       if (!state || state.paused) return;
-      state.offset += state.speed * dt;
+      state.offset += state.speed * speedMultiplier * dt;
       recycleTiles(state);
       state.inner.style.transform = `translate3d(${-state.offset}px, 0, 0)`;
     });
-    if (!document.hidden && trackStates.some(state => state && !state.paused)) {
+    if (speedMultiplier > 0 && !document.hidden && trackStates.some(state => state && !state.paused)) {
       rafId = requestAnimationFrame(tick);
     }
   }
