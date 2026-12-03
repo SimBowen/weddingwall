@@ -64,7 +64,7 @@
   }
 
   .wedding-label {
-    font-size: 0.62rem;
+    font-size: clamp(10px, 0.85vh, 16px);
     letter-spacing: 0.4em;
     text-transform: uppercase;
     color: var(--dusty);
@@ -74,7 +74,7 @@
 
   .wall-title {
     font-family: 'Cormorant Garamond', serif;
-    font-size: clamp(2rem, 5vw, 3.5rem);
+    font-size: clamp(2rem, 4.2vh, 5rem);
     font-weight: 300;
     font-style: italic;
     color: var(--text);
@@ -87,7 +87,7 @@
   }
 
   .wall-tagline {
-    font-size: 0.7rem;
+    font-size: clamp(11px, 0.85vh, 16px);
     letter-spacing: 0.2em;
     color: var(--text-light);
     margin-top: 0.4rem;
@@ -175,26 +175,28 @@
     left: 0;
     right: 0;
     background: linear-gradient(transparent, rgba(60,40,38,0.65));
-    padding: 2rem 0.85rem 0.75rem;
+    padding: clamp(20px, 2vh, 36px) clamp(12px, 1.2vh, 24px) clamp(8px, 0.9vh, 18px);
     opacity: 0;
     transition: opacity 0.3s;
   }
 
   .photo-tile:hover .tile-caption { opacity: 1; }
+  .tile-caption.has-message { opacity: 1; }
 
   .tile-name {
-    font-size: 0.72rem;
+    font-size: clamp(12px, 1.25vh, 24px);
     font-weight: 500;
     color: rgba(255,255,255,0.9);
     letter-spacing: 0.05em;
   }
 
   .tile-msg {
-    font-size: 0.68rem;
-    color: rgba(255,255,255,0.75);
+    font-size: clamp(14px, 1.5vh, 30px);
+    color: rgba(255,255,255,0.95);
     font-style: italic;
     line-height: 1.4;
     margin-top: 0.15rem;
+    overflow-wrap: anywhere;
   }
 
 
@@ -596,19 +598,22 @@
       tile.appendChild(img);
     }
 
-    if (photo.name || photo.caption) {
+    const submittedName = String(photo.name || '').trim();
+    const name = submittedName.toLowerCase() === 'guest' ? '' : submittedName;
+    const message = String(photo.caption || '').trim();
+    if (name || message) {
       const cap = document.createElement('div');
-      cap.className = 'tile-caption';
-      if (photo.name) {
+      cap.className = message ? 'tile-caption has-message' : 'tile-caption';
+      if (name) {
         const nm = document.createElement('div');
         nm.className = 'tile-name';
-        nm.textContent = photo.name;
+        nm.textContent = name;
         cap.appendChild(nm);
       }
-      if (photo.caption) {
+      if (message) {
         const msg = document.createElement('div');
         msg.className = 'tile-msg';
-        msg.textContent = photo.caption;
+        msg.textContent = message;
         cap.appendChild(msg);
       }
       tile.appendChild(cap);
