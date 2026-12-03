@@ -27,6 +27,7 @@
     color: var(--text);
     overflow: hidden;
     height: 100vh;
+    height: 100dvh;
     width: 100vw;
   }
 
@@ -46,6 +47,7 @@
     display: flex;
     flex-direction: column;
     height: 100vh;
+    height: 100dvh;
     width: 100vw;
     gap: 0;
     position: relative;
@@ -382,7 +384,7 @@
   .login-deco::after { background: linear-gradient(90deg, var(--rose), transparent); }
   .login-deco span { color: var(--rose); font-size: 0.65rem; }
 
-  /* Static QR cards stay outside the scrolling photo lanes. */
+  /* QR cards share the bottom lane; never reserve a band below all three rows. */
   :root {
     --qr-image-size: clamp(120px, 22vh, 420px);
     --qr-padding: 20px;
@@ -420,8 +422,6 @@
   .qr-hint { left: 50%; right: auto; bottom: 0.2rem; transform: translateX(-50%); white-space: nowrap; pointer-events: none; }
   @media (max-aspect-ratio: 2/1) {
     :root { --qr-image-size: clamp(72px, 12vh, 132px); --qr-padding: 12px; }
-    .wall { padding-bottom: calc(var(--qr-card-size) + 64px + var(--qr-edge) * 2); }
-    #track2 { margin-inline: 0; }
     .wall-qr__title { font-size: 12px; }
     .wall-qr__subtitle { font-size: 10px; }
   }
