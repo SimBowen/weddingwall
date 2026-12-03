@@ -37,6 +37,10 @@ function dgIntent_(context,payload){
   const metadata=dgMetadata_(payload);if(!metadata)return dgFailure_('INVALID_METADATA',false);
   const id=payload.requestId,fingerprint=dgDigest_(JSON.stringify(metadata),Utilities.DigestAlgorithm.SHA_256);
   const folder=dgFolder_(context);
+  // ID allocation is network I/O. Keep it outside the shared journal lock.
+  // Unused preallocated IDs create no Drive files; the locked reservation picks one pair.
+  const candidateIds=!dgRow_(context.requests,id)&&context.properties.DG_UPLOADS_ENABLED==='true'
+    ?JSON.parse(dgDriveFetch_('drive/v3/files/generateIds?count=2&space=drive&type=files').getContentText()).ids:null;
   const reservation=dgLocked_(function(){
     const row=dgRow_(context.requests,id);
     if(row){
@@ -52,7 +56,8 @@ function dgIntent_(context,payload){
     }
     if(context.properties.DG_UPLOADS_ENABLED!=='true')return {error:'UPLOADS_DISABLED'};
     // Generate file IDs before creating sessions so all retries use the same files.
-    const ids=JSON.parse(dgDriveFetch_('drive/v3/files/generateIds?count=2&space=drive&type=files').getContentText()).ids;
+    const ids=candidateIds;
+    if(!ids)return {error:'BUSY',retryable:true};
     context.requests.appendRow([id,fingerprint,JSON.stringify(metadata),'','',new Date().toISOString(),ids[0],ids[1],'',Date.now()]);
     return {originalId:ids[0],previewId:ids[1]};
   });
@@ -71,8 +76,11 @@ function dgIntent_(context,payload){
         const headers=response.getAllHeaders(),url=headers.Location||headers.location;
         if(!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(url||''))throw Error('SESSION_UNAVAILABLE');return url;
       });
-      dgLocked_(function(){const row=dgRow_(context.requests,id);context.requests.getRange(row,9).setValue(JSON.stringify(reservation.sessions));});
-    }catch(error){dgLocked_(function(){const row=dgRow_(context.requests,id);context.requests.getRange(row,10).setValue(0);});return dgFailure_('SESSION_UNAVAILABLE',true);}
+      // Reservation owns these stable rows/IDs. Publishing this row's session URLs
+      // must not queue behind unrelated submissions and leave its lease stuck.
+      const row=dgRow_(context.requests,id);
+      context.requests.getRange(row,9).setValue(JSON.stringify(reservation.sessions));SpreadsheetApp.flush();
+    }catch(error){const row=dgRow_(context.requests,id);context.requests.getRange(row,10).setValue(0);SpreadsheetApp.flush();return dgFailure_('SESSION_UNAVAILABLE',true);}
   }
   return {success:true,uploadProtocol:4,requestId:id,original:{fileId:reservation.originalId,url:reservation.sessions[0]},preview:{fileId:reservation.previewId,url:reservation.sessions[1]}};
 }

@@ -15,7 +15,7 @@ function dgFailure_(message, retryable) { return { success: false, uploadProtoco
 
 function dgLocked_(operation) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) throw new Error('BUSY');
+  if (!lock.tryLock(5000)) throw new Error('BUSY');
   try { return operation(); } finally { try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); } }
 }
 
