@@ -55,15 +55,22 @@ function createDriveUploadClient(options) {
       metadata:{name:metadata.name,caption:metadata.caption||'',timestamp:new Date().toISOString()}};
   }
   async function preview(original) {
-    const image=await createImageBitmap(original);
+    let image,objectUrl;
+    try { if(typeof createImageBitmap==='function')image=await createImageBitmap(original); } catch(ignored) {}
+    if(!image){
+      objectUrl=URL.createObjectURL(original);
+      try { image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(fail('This photo cannot be opened. Please export it as JPEG and try again.'));img.src=objectUrl;}); }
+      catch(error){URL.revokeObjectURL(objectUrl);throw error;}
+    }
     try {
-      const ratio=Math.min(1,1200/Math.max(image.width,image.height));
-      const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(image.width*ratio));canvas.height=Math.max(1,Math.round(image.height*ratio));
+      const width=image.naturalWidth||image.width,height=image.naturalHeight||image.height;
+      const ratio=Math.min(1,1200/Math.max(width,height));
+      const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(width*ratio));canvas.height=Math.max(1,Math.round(height*ratio));
       canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.82));
       if(!blob)throw fail('Unable to prepare a display copy.');
       const result={blob,width:canvas.width,height:canvas.height};canvas.width=canvas.height=0;return result;
-    } finally { image.close?.(); }
+    } finally { image.close?.();if(objectUrl)URL.revokeObjectURL(objectUrl); }
   }
   const hash = options.hash || (async blob=>md5Bytes(new Uint8Array(await blob.arrayBuffer())));
   async function put(part, blob) {
@@ -104,7 +111,7 @@ function createDriveUploadClient(options) {
     if(job.status==='uploaded')return job.receipt;
     try {
       await ensureReady(onStatus);
-      if(job.isVideo)throw fail('This isolated Drive rehearsal currently accepts photos only.');
+      if(job.isVideo)return await uploadVideo(job,onStatus);
       job.status='uploading';
       if(!job.prepared) {
         onStatus?.('Preparing a small display copy; your original will be retained...');
@@ -134,6 +141,34 @@ function createDriveUploadClient(options) {
       if(receipt.requestId!==job.requestId||receipt.uploadProtocol!==4)throw fail('Unexpected registration response.');
       job.receipt=receipt;job.status='uploaded';return receipt;
     } catch(error){job.status='failed';job.error=error.message;throw error;}
+  }
+  async function uploadVideo(job,onStatus) {
+    const video=options.video;
+    if(!video?.cloudName||!video?.preset)throw fail('Video uploads are not configured.');
+    job.status='uploading';
+    if(!job.prepared)job.prepared={...job.metadata,requestId:job.requestId,uploadProtocol:4,mediaType:'video',
+      mimeType:job.blob.type||'video/mp4',bytes:job.blob.size,md5:await hash(job.blob)};
+    if(!job.intent)job.intent=await rpc('uploadIntent',job.prepared,onStatus);
+    if(job.intent.receipt){job.receipt=job.intent.receipt;job.status='uploaded';return job.receipt;}
+    if(job.intent.requestId!==job.requestId||job.intent.transport!=='cloudinary-legacy-video'||
+      job.intent.cloudName!==video.cloudName||job.intent.preset!==video.preset)throw fail('Unexpected video destination.');
+    if(!job.videoAsset){
+      onStatus?.('Uploading your video...');
+      const form=new FormData();form.append('file',job.blob);form.append('upload_preset',video.preset);
+      form.append('resource_type','video');
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),180000);
+      try{
+        const response=await request('https://api.cloudinary.com/v1_1/'+encodeURIComponent(video.cloudName)+'/video/upload',
+          {method:'POST',credentials:'omit',body:form,signal:controller.signal});
+        const asset=await response.json();
+        if(!response.ok||!asset.public_id||!asset.version||!asset.format||!asset.bytes)throw fail(asset.error?.message||'Video upload failed.');
+        job.videoAsset={publicId:asset.public_id,version:asset.version,format:asset.format,bytes:asset.bytes};
+      }finally{clearTimeout(timer);}
+    }
+    onStatus?.('Video uploaded — saving your message...');
+    const receipt=await rpc('uploadCommit',{requestId:job.requestId,videoAsset:job.videoAsset},onStatus);
+    if(receipt.requestId!==job.requestId||receipt.uploadProtocol!==4)throw fail('Unexpected video registration response.');
+    job.receipt=receipt;job.status='uploaded';return receipt;
   }
   return {ensureReady,createJob,upload};
 }

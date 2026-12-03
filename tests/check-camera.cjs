@@ -30,7 +30,7 @@ function setup(options = {}) {
     window: { innerWidth: 1440, innerHeight: 900, addEventListener() {}, location: { search: '' } },
     sessionStorage: { getItem: () => '1' },
     navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } },
-    URL: { createObjectURL: () => 'blob:test' },
+    URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
     FileReader: class {
       readAsArrayBuffer() { queueMicrotask(() => this.onload({ target: { result: new Uint8Array([0x89, 0x50, 0, 0]).buffer } })); }
       readAsDataURL(blob) {
@@ -43,7 +43,7 @@ function setup(options = {}) {
     },
     Image: class {
       constructor() { this.naturalWidth = 1200; this.naturalHeight = 800; }
-      set src(value) { queueMicrotask(() => this.onload()); }
+      set src(value) { queueMicrotask(() => options.unsupportedImage ? this.onerror() : this.onload()); }
     },
     crypto: webcrypto, AbortController, FormData,
     WeddingWallBackend: { isDirect: !!options.direct, endpoint: 'https://script.google.com/macros/s/PRODUCTION/exec', direct: { uploadKey: 'guest-key', cloudName: 'live-cloud', assetPrefix: 'weddingwall-live-20261202' } },
@@ -64,6 +64,14 @@ function setup(options = {}) {
 }
 
 async function runChecks() {
+  for (const count of [1,3]) {
+    const {get,context}=setup({unsupportedImage:true});
+    get('galleryInput').handlers.change({target:{files:Array.from({length:count},()=>new Blob(['unsupported'],{type:'image/heic'})),value:'selected'}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(vm.runInContext('capturedFiles.length',context),0);
+    assert.match(get('toast').textContent,/JPEG/);
+  }
+  console.log('PASS: unsupported single and batch photos report a JPEG conversion error without hanging the picker');
   for (const count of [1, 3]) {
     const { get, context, encodedPhotos, requests } = setup();
     get('galleryBtn').click();

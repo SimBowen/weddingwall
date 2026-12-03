@@ -1053,6 +1053,11 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
           capturedFiles = [{ blob: file, isPortrait, isVideo: false }];
           showSinglePreview(url, isPortrait, false);
         };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          showToast('This photo format cannot be opened. Please export it as JPEG and try again.', 'error');
+          startCamera();
+        };
         img.src = url;
       }
     } else {
@@ -1071,11 +1076,15 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
             const isPortrait = await getIsPortrait(file, img);
             resolve({ blob: file, isPortrait, url, isVideo: false });
           };
+          img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
           img.src = url;
         }
       }))).then(results => {
-        capturedFiles = results;
-        showMultiPreview(results);
+        const supported = results.filter(Boolean);
+        if (supported.length !== results.length) showToast('Some photos could not be opened. Export those as JPEG and try again.', 'error');
+        capturedFiles = supported;
+        if (supported.length) showMultiPreview(supported);
+        else startCamera();
       });
     }
     e.target.value = '';
@@ -1173,6 +1182,7 @@ const mimeType = MediaRecorder.isTypeSupported('video/mp4')
   if (WeddingWallBackend.isDirect) {
   const uploadClient = WeddingWallBackend.isDrive
     ? createDriveUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.drive,
+        video: {cloudName: CLOUDINARY_CLOUD_NAME, preset: CLOUDINARY_PRESET},
         post: (action, payload) => WeddingWallBackend.request(action, payload) })
     : createDirectUploadClient({ endpoint: GAS_URL, ...WeddingWallBackend.direct });
   document.getElementById('submitBtn').addEventListener('click', async () => {

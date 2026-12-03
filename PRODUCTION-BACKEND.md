@@ -1,8 +1,16 @@
 # Direct uploads: production setup and rollback
 
-**Current status:** production remains on the legacy backend. Cloudinary activation was declined because larger originals are required. The new Drive path is an isolated, owner-only rehearsal, documented in [apps-script/drive-test/README.md](apps-script/drive-test/README.md). Do not activate either alternative using these old Cloudinary setup steps without preparing and verifying the intended production service.
+**Current release:** the camera, moderation panel and wall select the separate **Wedding Wall - Direct Drive Production** backend. See [Drive production operations](apps-script/drive-production/README.md) for setup, limits and rollback. Photos retain unchanged private Drive originals with small public display copies; videos retain the existing Cloudinary route.
 
-The repository now supports two backends through `backend-config.js`. It currently selects **legacy**, so publishing this branch alone does not switch existing uploads or moderation. The tested Cloudinary upload path is included, but its synthetic TEST project is deliberately rejected by the production camera.
+All 82 existing records were imported without changing the old backend or media. Live production checks passed a 10.4 MB original plus a 306 KB display copy, a short video, browser gallery upload, server moderator sign-in, approval, rejection and low-resolution wall display. Owner audit verified both photo originals and previews, confirmed private originals, and archived all three synthetic canaries while retaining their media. The shared photo transport also passed 10/20/40 simultaneous synthetic submissions; see [load results](apps-script/drive-test/LOAD-TEST-RESULTS.md). Real phones and venue Wi-Fi/laptop rehearsal remain necessary.
+
+Rollback: set `mode: 'legacy'` in `backend-config.js` and publish that commit. The exact pre-cutover source remains on `codex/rollback-before-drive-20261203` at `2ff0185e585d51432514a01818f70331f461fb2b`. New submissions remain in the new backend; rollback does not copy them into the old spreadsheet. Keep both sets of resources.
+
+The moderator passcode is in the owner's private Drive root file `PRIVATE-Wedding-Wall-Moderator-Access.txt`. Never commit it or a moderator session token. Only the guest upload capability is public in `backend-config.js`.
+
+## Historical Cloudinary-only proposal (inactive)
+
+The instructions below describe the retained, inactive `direct` adapter. They are not the current Drive deployment procedure.
 
 ## Create the separate production backend first
 

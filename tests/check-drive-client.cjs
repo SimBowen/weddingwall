@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
-const factory=vm.runInNewContext(fs.readFileSync('drive-upload-client.js','utf8')+'\ncreateDriveUploadClient;',{AbortController,setTimeout,clearTimeout,crypto:crypto.webcrypto});
+const factory=vm.runInNewContext(fs.readFileSync('drive-upload-client.js','utf8')+'\ncreateDriveUploadClient;',{AbortController,FormData,setTimeout,clearTimeout,crypto:crypto.webcrypto});
 async function main(){
  const original=new Blob(['unchanged high-resolution original'],{type:'image/jpeg'}),preview=new Blob(['small display'],{type:'image/jpeg'});
  const objects=new Map(),calls=[],uploads=[];let commitCalls=0,loseCommit=true,reject=false;
@@ -24,5 +24,17 @@ async function main(){
  const production=factory({environment:'production',post:async()=>({ready:true,uploadProtocol:4,transport:'drive-direct',environment:'test',isolatedTest:true}),fetch:async()=>{transferred=true;}});
  await assert.rejects(production.ensureReady());assert.equal(transferred,false);
  console.log('PASS: unchanged original, independent preview, server-confirmed lost acknowledgements, commit retry without duplicate media, checksum rejection and TEST/production isolation');
+ let transfers=0,registrations=0;
+ const videoBlob=new Blob(['video bytes'],{type:'video/mp4'});
+ const videos=factory({environment:'production',video:{cloudName:'dwp0nfaji',preset:'wedding_wall'},sleep:async()=>{},
+  post:async(action,p)=>{
+   if(action==='uploadCapabilities')return {ready:true,uploadProtocol:4,transport:'drive-direct',environment:'production',isolatedTest:false};
+   if(action==='uploadIntent'){assert.equal(p.mediaType,'video');return {requestId:p.requestId,transport:'cloudinary-legacy-video',cloudName:'dwp0nfaji',preset:'wedding_wall'};}
+   if(action==='uploadCommit'){registrations++;assert.equal(p.videoAsset.publicId,'retained-video');if(registrations===1)throw Error('Lost commit');return {success:true,requestId:p.requestId,uploadProtocol:4};}
+  },fetch:async(url,init)=>{transfers++;assert.equal(url,'https://api.cloudinary.com/v1_1/dwp0nfaji/video/upload');assert.equal(await init.body.get('file').text(),await videoBlob.text());assert.equal(init.body.get('upload_preset'),'wedding_wall');return {ok:true,json:async()=>({public_id:'retained-video',version:123,format:'mp4',bytes:videoBlob.size})};}
+ });
+ const videoJob=videos.createJob({blob:videoBlob,isVideo:true},{name:'Guest'});await videos.upload(videoJob);await videos.upload(videoJob);
+ assert.equal(transfers,1);assert.equal(registrations,2);assert.equal(videoJob.status,'uploaded');
+ console.log('PASS: retained Cloudinary video route, original video bytes, cached asset and idempotent registration retry');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,6 +1,6 @@
 // Change only mode to roll back. Keep credentials out of this public file.
 window.WeddingWallConfig = Object.freeze({
-  mode: 'legacy', // Set to 'direct' only after the separate production backend is ready.
+  mode: 'drive', // Set to 'legacy' to return to the retained original backend.
   legacy: {
     endpoint: 'https://script.google.com/macros/s/AKfycbwMTZYvLpvSGnOR-FV1KJn72fQm3eyU5QqFVrSk2ri7jPiPqYcQjqPKKm-omKPWXOKC/exec',
   },
@@ -11,8 +11,8 @@ window.WeddingWallConfig = Object.freeze({
     assetPrefix: 'weddingwall-live-20261202',
   },
   drive: {
-    endpoint: '',
-    uploadKey: '',
+    endpoint: 'https://script.google.com/macros/s/AKfycbxdHSa7ddIOgafrZJJzYEIH5h7s5dCCAKbh654XHuOdNYYzF81C-M7yZpJf3SJRBj5l/exec',
+    uploadKey: 'b343f554-d7c8-4600-884d-21185227f4e914bcf9e5-9814-4490-9c8e-6ebd1c4748d6', // Public guest capability; never moderator access.
     environment: 'production', // Isolated previews inject their own explicit TEST config.
   },
 });
